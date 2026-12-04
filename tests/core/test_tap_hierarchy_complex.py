@@ -1,6 +1,7 @@
 from grip_py.core.atom_tap import create_multi_atom_value_tap
 from grip_py.core.grok import Grok
 from grip_py.core.grip import Grip, GripRegistry
+from grip_py.core.query_evaluator import EvaluationDelta, TapAttribution
 
 
 def _register(context, values):
@@ -136,6 +137,25 @@ def test_complex_hierarchy_branch_overrides_are_isolated():
     assert _resolved_context_id(leaf_b, b) == "root"
 
 
+def _attribute_override(grok, context, values):
+    tap = create_multi_atom_value_tap(values)
+    grok.apply_producer_delta(
+        context,
+        EvaluationDelta(
+            added={
+                tap: TapAttribution(
+                    producer_tap=tap,
+                    score=1,
+                    binding_id="override",
+                    attributed_grips=set(values),
+                ),
+            },
+            removed={},
+        ),
+    )
+    return tap
+
+
 def test_same_context_partial_override_restores_previous_provider_on_remove():
     registry = GripRegistry()
     a = registry.add("a", 0)
@@ -148,7 +168,7 @@ def test_same_context_partial_override_restores_previous_provider_on_remove():
     tap1 = _register(ctx, {a: 1, b: 2, c: 3})
     _consume(grok, ctx, a, b, c)
 
-    tap2 = _register(ctx, {b: 200})
+    tap2 = _attribute_override(grok, ctx, {b: 200})
 
     assert _resolved_tap(ctx, a) is tap1
     assert _resolved_tap(ctx, b) is tap2
@@ -172,10 +192,10 @@ def test_same_context_multi_level_overlap_restores_stack_order_on_remove():
     _consume(grok, ctx, b)
     assert _resolved_tap(ctx, b) is tap1
 
-    tap2 = _register(ctx, {b: 2})
+    tap2 = _attribute_override(grok, ctx, {b: 2})
     assert _resolved_tap(ctx, b) is tap2
 
-    tap3 = _register(ctx, {b: 3})
+    tap3 = _attribute_override(grok, ctx, {b: 3})
     assert _resolved_tap(ctx, b) is tap3
 
     grok.unregister_tap(tap3)

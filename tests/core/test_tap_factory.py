@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import pytest
+
 from grip_py.core.atom_tap import create_multi_atom_value_tap
 from grip_py.core.grok import Grok
 from grip_py.core.grip import Grip, GripRegistry
@@ -87,3 +89,45 @@ def test_delta_add_remove_with_factory_key_and_producer_tap_fallback() -> None:
 
     grok.apply_producer_delta(ctx, add_delta)
     assert factory.build_count == 2
+
+
+def test_overlap_rejected_before_factory_build_or_partial_registration() -> None:
+    registry = GripRegistry()
+    occupied = registry.add("Occupied", 0)
+    available = registry.add("Available", 0)
+    grok = Grok(registry)
+    context = grok.main_home_context
+    accepted = create_multi_atom_value_tap({occupied: 11})
+    context.register_tap(accepted)
+
+    rejected = CountingFactory(provides=(available, occupied), value=22)
+    with pytest.raises(ValueError, match="already has a producer"):
+        context.register_tap(rejected)
+    assert rejected.build_count == 0
+    assert grok.query(occupied).get() == 11
+    assert grok.query(available).get() == 0
+
+    rejected_tap = create_multi_atom_value_tap({available: 33, occupied: 44})
+    with pytest.raises(ValueError, match="already has a producer"):
+        context.register_tap(rejected_tap)
+    assert rejected_tap.get_home_context() is None
+    assert grok.query(occupied).get() == 11
+    assert grok.query(available).get() == 0
+
+
+def test_same_producer_can_register_again_but_cannot_attach_to_another_home() -> None:
+    registry = GripRegistry()
+    value = registry.add("Value", 0)
+    grok = Grok(registry)
+    context = grok.main_home_context
+    factory = CountingFactory(provides=(value,), value=7)
+    context.register_tap(factory)
+    context.register_tap(factory)
+
+    assert factory.build_count == 1
+    assert grok.query(value).get() == 7
+    tap = _resolved_tap(grok.main_presentation_context, value)
+    assert tap is not None
+    with pytest.raises(ValueError, match="already attached"):
+        grok.create_context().register_tap(tap)
+    assert tap.get_home_context() is context

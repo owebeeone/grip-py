@@ -6,12 +6,16 @@ import time
 import weakref
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .drip import Drip
 from .grip import Grip
-from .interfaces import Grok, GripContext, Tap, TapDestinationContext, TapFactory
+from .interfaces import Grok, Tap, TapDestinationContext, TapFactory
 from .task_queue import TaskHandleHolder
+
+
+if TYPE_CHECKING:
+    from .context import GripContext
 
 
 def _is_tap_factory(candidate: object) -> bool:
@@ -179,6 +183,17 @@ class ProducerRecord:
         return 0
 
 
+@dataclass(slots=True)
+class ContextOwnership:
+    """Strong references owned by a live context rather than its indexed node."""
+
+    parents: dict[GripContextNode, GripContext] = field(default_factory=dict)
+    producers: dict[Grip[Any], ProducerRecord] = field(default_factory=dict)
+    producer_stacks: dict[Grip[Any], list[ProducerRecord]] = field(default_factory=dict)
+    producer_by_tap: dict[object, ProducerRecord] = field(default_factory=dict)
+    consumers: dict[Grip[Any], Drip[Any]] = field(default_factory=dict)
+
+
 @dataclass(init=False, eq=False)
 class GripContextNode:
     """Internal node for a GripContext."""
@@ -189,10 +204,6 @@ class GripContextNode:
     parents: list[ParentRef]
     children: list[GripContextNode]
     handle_holder: TaskHandleHolder
-    producers: dict[Grip[Any], ProducerRecord]
-    producer_stacks: dict[Grip[Any], list[ProducerRecord]]
-    producer_by_tap: dict[object, ProducerRecord]
-    consumers: dict[Grip[Any], Drip[Any]]
     resolved_providers: dict[Grip[Any], GripContextNode]
     last_seen: float
 
@@ -204,10 +215,6 @@ class GripContextNode:
         self.children: list[GripContextNode] = []
         self.handle_holder = TaskHandleHolder()
 
-        self.producers: dict[Grip[Any], ProducerRecord] = {}
-        self.producer_stacks: dict[Grip[Any], list[ProducerRecord]] = {}
-        self.producer_by_tap: dict[object, ProducerRecord] = {}
-        self.consumers: dict[Grip[Any], Drip[Any]] = {}
         self.resolved_providers: dict[Grip[Any], GripContextNode] = {}
         self.last_seen = time.time()
 
@@ -245,6 +252,10 @@ class GripContextNode:
             existing.priority = priority
             self.parents.sort(key=lambda p: p.priority)
             return
+        ctx = self.get_context()
+        parent_ctx = parent.get_context()
+        if ctx is not None and parent_ctx is not None:
+            ctx._graph_ownership.parents[parent] = parent_ctx
         self.parents.append(ParentRef(parent, priority))
         self.parents.sort(key=lambda p: p.priority)
         if self not in parent.children:
@@ -255,10 +266,33 @@ class GripContextNode:
         if idx < 0:
             raise ValueError(f"Parent {parent.id} is not a parent of {self.id}")
         self.parents.pop(idx)
+        ctx = self.get_context()
+        if ctx is not None:
+            ctx._graph_ownership.parents.pop(parent, None)
         try:
             parent.children.remove(self)
         except ValueError:
             pass
+
+    @property
+    def producers(self) -> dict[Grip[Any], ProducerRecord]:
+        ctx = self.get_context()
+        return ctx._graph_ownership.producers if ctx is not None else {}
+
+    @property
+    def producer_stacks(self) -> dict[Grip[Any], list[ProducerRecord]]:
+        ctx = self.get_context()
+        return ctx._graph_ownership.producer_stacks if ctx is not None else {}
+
+    @property
+    def producer_by_tap(self) -> dict[object, ProducerRecord]:
+        ctx = self.get_context()
+        return ctx._graph_ownership.producer_by_tap if ctx is not None else {}
+
+    @property
+    def consumers(self) -> dict[Grip[Any], Drip[Any]]:
+        ctx = self.get_context()
+        return ctx._graph_ownership.consumers if ctx is not None else {}
 
     def get_producers(self) -> dict[Grip[Any], ProducerRecord]:
         return self.producers
@@ -293,9 +327,14 @@ class GripContextNode:
             return rec
 
         rec = ProducerRecord(tap_or_factory, outputs)
-        self.producer_by_tap[tap_or_factory] = rec
-        self.producer_by_tap[rec.tap] = rec
+        self.remember_producer_record(rec)
         return rec
+
+    def remember_producer_record(self, rec: ProducerRecord) -> None:
+        records = self.producer_by_tap
+        records[rec.tap] = rec
+        if rec.tap_factory is not None:
+            records[rec.tap_factory] = rec
 
     def get_producer_record(self, tap_or_factory: Tap | TapFactory) -> ProducerRecord | None:
         return self.producer_by_tap.get(tap_or_factory)
@@ -329,8 +368,10 @@ class GripContextNode:
         self.consumers[grip] = drip
         self.touch()
 
+        # An externally retained drip keeps its source context reachable.
+        ctx = self.get_context()
+
         def on_first() -> None:
-            ctx = self.get_context()
             if ctx is not None:
                 self.grok.resolver.add_consumer(ctx, grip)
 
@@ -393,19 +434,27 @@ class GrokGraph:
         self._weak_nodes: dict[str, weakref.ReferenceType[GripContextNode]] = {}
 
     def ensure_node(self, ctx: GripContext) -> GripContextNode:
-        node = self._nodes.get(ctx.id)
-        if node is None:
-            node = GripContextNode(self._grok, ctx)
-            self._nodes[ctx.id] = node
-            self._weak_nodes[ctx.id] = weakref.ref(node)
-            for parent in ctx.get_parents():
-                parent_node = self.ensure_node(parent.ctx)
-                node.add_parent(parent_node, parent.priority)
+        prior = self._nodes.get(ctx.id)
+        if prior is not None:
+            existing = prior.get_context()
+            if existing is ctx:
+                prior.touch()
+                return prior
+            if existing is None:
+                self.clear_context_node(prior)
+            else:
+                for edge in tuple(prior.parents):
+                    prior.remove_parent(edge.node)
+
+        node = GripContextNode(self._grok, ctx)
+        self._nodes[ctx.id] = node
+        self._weak_nodes[ctx.id] = weakref.ref(node)
         node.touch()
         return node
 
     def get_node(self, ctx: GripContext) -> GripContextNode | None:
-        return self._nodes.get(ctx.id)
+        node = self._nodes.get(ctx.id)
+        return node if node is not None and node.get_context() is ctx else None
 
     def get_node_by_id(self, node_id: str) -> GripContextNode | None:
         return self._nodes.get(node_id)
@@ -446,27 +495,16 @@ class GrokGraph:
 
     def snapshot_sanity_check(
         self,
+        *,
+        prune_orphans: bool = True,
     ) -> tuple[dict[str, GripContextNode], set[GripContextNode], set[GripContextNode]]:
-        all_nodes: dict[str, GripContextNode] = {}
+        all_nodes = self.snapshot()
         missing_nodes: set[GripContextNode] = set()
-
-        to_visit = list(self._nodes.values())
-        while to_visit:
-            node = to_visit.pop()
-            if node.id in all_nodes:
-                continue
-            all_nodes[node.id] = node
-
-            valid_children: list[GripContextNode] = []
-            for child in node.children:
-                if child.id not in self._nodes and child.id not in all_nodes:
-                    missing_nodes.add(child)
-                else:
-                    valid_children.append(child)
-                    if child.id not in all_nodes:
-                        to_visit.append(child)
-            if len(valid_children) != len(node.children):
-                node.children[:] = valid_children
+        for node in all_nodes.values():
+            orphans = {child for child in node.children if all_nodes.get(child.id) is not child}
+            missing_nodes.update(orphans)
+            if prune_orphans and orphans:
+                node.children[:] = [child for child in node.children if child not in orphans]
 
         nodes_not_reaped: set[GripContextNode] = set()
         stale_keys: list[str] = []
@@ -474,30 +512,31 @@ class GrokGraph:
             node = ref()
             if node is None:
                 stale_keys.append(node_id)
-            elif node.id not in all_nodes:
+            elif all_nodes.get(node.id) is not node:
                 nodes_not_reaped.add(node)
-        for key in stale_keys:
-            self._weak_nodes.pop(key, None)
+        if prune_orphans:
+            for key in stale_keys:
+                self._weak_nodes.pop(key, None)
 
         return all_nodes, missing_nodes, nodes_not_reaped
 
     def gc_sweep(self) -> None:
-        nodes_to_delete: list[str] = []
-        for node_id, node in self._nodes.items():
+        nodes_to_delete: list[GripContextNode] = []
+        for node in self._nodes.values():
             context_gone = node.get_context() is None
             no_consumers = node.purge_dangling_drips() == 0
             if context_gone and no_consumers and len(node.children) == 0:
-                nodes_to_delete.append(node_id)
+                nodes_to_delete.append(node)
 
-        for node_id in nodes_to_delete:
-            node = self._nodes.get(node_id)
-            if node is None:
+        for node in nodes_to_delete:
+            if self._nodes.get(node.id) is not node:
                 continue
             self.clear_context_node(node)
-            self._nodes.pop(node_id, None)
+            if self._nodes.get(node.id) is node:
+                self._nodes.pop(node.id)
 
         for node in self._nodes.values():
-            valid_children = [child for child in node.children if child.id in self._nodes]
+            valid_children = [child for child in node.children if self._nodes.get(child.id) is child]
             if len(valid_children) != len(node.children):
                 node.children[:] = valid_children
 
@@ -505,6 +544,8 @@ class GrokGraph:
         for drip in tuple(node.consumers.values()):
             drip.unsubscribe_all()
         node.consumers.clear()
+        for grip in tuple(node.resolved_providers):
+            node.remove_consumer_for_grip(grip)
 
         for parent_ref in tuple(node.parents):
             try:

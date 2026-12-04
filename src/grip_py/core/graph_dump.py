@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from typing import Any
+from weakref import WeakKeyDictionary, ref
 
 from .drip import Drip
 from .graph import GripContextNode, ProducerRecord
@@ -118,9 +119,10 @@ class GraphDumpKeyRegistry:
     _context_seq: int = 1
     _tap_seq: int = 1
     _drip_seq: int = 1
-    _context_to_key: dict[Any, str] = field(default_factory=dict)
-    _tap_to_key: dict[Any, str] = field(default_factory=dict)
-    _drip_to_key: dict[Any, str] = field(default_factory=dict)
+    _context_to_key: WeakKeyDictionary[GripContextNode, str] = field(default_factory=WeakKeyDictionary)
+    _tap_to_key: WeakKeyDictionary[Any, str] = field(default_factory=WeakKeyDictionary)
+    _drip_to_key: WeakKeyDictionary[Drip[Any], str] = field(default_factory=WeakKeyDictionary)
+    _nonweak_tap_to_key: dict[Any, str] = field(default_factory=dict)
 
     def get_context_key(self, node: GripContextNode) -> str:
         """Return stable dump key for a context node."""
@@ -134,12 +136,18 @@ class GraphDumpKeyRegistry:
 
     def get_tap_key(self, tap: Any) -> str:
         """Return stable dump key for a tap instance."""
-        existing = self._tap_to_key.get(tap)
+        try:
+            ref(tap)
+        except TypeError:
+            keys: dict[Any, str] | WeakKeyDictionary[Any, str] = self._nonweak_tap_to_key
+        else:
+            keys = self._tap_to_key
+        existing = keys.get(tap)
         if existing is not None:
             return existing
         key = f"kTap{self._tap_seq}"
         self._tap_seq += 1
-        self._tap_to_key[tap] = key
+        keys[tap] = key
         return key
 
     def get_drip_key(self, drip: Drip[Any]) -> str:
@@ -174,7 +182,7 @@ class GripGraphDumper:
 
     def dump(self) -> GraphDump:
         """Capture the current Grok graph as a serializable snapshot."""
-        sanity = self._grok.get_graph_sanity_check()
+        sanity = self._grok.get_graph_sanity_check(prune_orphans=False)
         nodes = GraphDumpNodes()
 
         seen_taps: set[Any] = set()
@@ -304,7 +312,7 @@ class GripGraphDumper:
                 )
             )
 
-        state = self._extract_tap_state(tap)
+        state = self._extract_tap_state(tap) if self._opts.include_values else None
 
         provides = tuple(getattr(tap, "provides", tuple()) or tuple())
         return GraphDumpNodeTap(

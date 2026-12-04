@@ -149,9 +149,11 @@ class GrokImpl:
         """Return a snapshot of internal context nodes keyed by id."""
         return self._graph.snapshot()
 
-    def get_graph_sanity_check(self) -> GraphSanity:
-        """Return graph sanity details including potentially stale nodes."""
-        nodes, missing_nodes, nodes_not_reaped = self._graph.snapshot_sanity_check()
+    def get_graph_sanity_check(self, *, prune_orphans: bool = True) -> GraphSanity:
+        """Report stale nodes and prune orphan links unless requested otherwise."""
+        nodes, missing_nodes, nodes_not_reaped = self._graph.snapshot_sanity_check(
+            prune_orphans=prune_orphans,
+        )
         return GraphSanity(nodes, missing_nodes, nodes_not_reaped)
 
     def gc_sweep(self) -> None:

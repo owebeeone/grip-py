@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import gc
+import weakref
+
 from grip_py.core.atom_tap import create_atom_value_tap
-from grip_py.core.graph_dump import GraphDumpKeyRegistry, GripGraphDumper
+from grip_py.core.graph_dump import GraphDumpKeyRegistry, GraphDumpOptions, GripGraphDumper
 from grip_py.core.grok import Grok
 from grip_py.core.grip import GripRegistry
 
@@ -53,3 +56,54 @@ def test_graph_dump_key_registry_is_stable_across_dumps() -> None:
     assert sorted(c.key for c in d1.nodes.contexts) == sorted(c.key for c in d2.nodes.contexts)
     assert sorted(t.key for t in d1.nodes.taps) == sorted(t.key for t in d2.nodes.taps)
     assert sorted(d.key for d in d1.nodes.drips) == sorted(d.key for d in d2.nodes.drips)
+
+
+def test_dump_reports_orphan_without_pruning_live_graph() -> None:
+    grok = Grok(GripRegistry())
+    parent = grok.main_presentation_context
+    child = parent.create_child()
+    child_node = child.get_context_node()
+    grok._graph._nodes.pop(child.id)
+
+    dump = GripGraphDumper(grok).dump()
+
+    assert dump.summary.missing_nodes
+    assert child_node in parent.get_context_node().get_children_nodes()
+
+
+def test_dump_without_values_does_not_read_atom_state(monkeypatch) -> None:
+    registry = GripRegistry()
+    grip = registry.add("Value", "")
+    grok = Grok(registry)
+    tap = create_atom_value_tap(grip, initial="hidden")
+    grok.main_home_context.register_tap(tap)
+    reads = []
+
+    def read():
+        reads.append(True)
+        return "hidden"
+
+    monkeypatch.setattr(tap, "get", read)
+    dump = GripGraphDumper(grok, opts=GraphDumpOptions(include_values=False)).dump()
+
+    assert [node.state for node in dump.nodes.taps] == [None]
+    assert not reads
+
+
+def test_dump_key_registry_does_not_keep_populated_context_alive() -> None:
+    registry = GripRegistry()
+    grip = registry.add("Value", 0)
+    grok = Grok(registry)
+    ctx = grok.main_presentation_context.create_child()
+    ctx.register_tap(create_atom_value_tap(grip, initial=42))
+    assert grok.query(grip, ctx).get() == 42
+    dumper = GripGraphDumper(grok)
+    assert dumper.dump().summary.tap_count == 1
+
+    context_ref = weakref.ref(ctx)
+    del ctx
+    gc.collect()
+    grok.gc_sweep()
+
+    assert context_ref() is None
+    assert dumper.dump().summary.tap_count == 0

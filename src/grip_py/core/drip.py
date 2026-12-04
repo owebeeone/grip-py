@@ -34,8 +34,13 @@ class _AsyncSubscription(Generic[T]):
     task: asyncio.Task[None] | None = None
 
 
+class _WeakReferenceable:
+    # Provide a weak-reference slot on Python 3.10 as well.
+    __slots__ = ("__weakref__",)
+
+
 @dataclass(slots=True, init=False, eq=False)
-class Drip(Generic[T]):
+class Drip(_WeakReferenceable, Generic[T]):
     """Subscribable value stream with sync and queued notification modes."""
 
     _value: T | None

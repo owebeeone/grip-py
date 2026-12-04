@@ -103,3 +103,45 @@ example.
 python -m pip install build
 python -m build
 ```
+
+## Inspect a live Grip graph
+
+Install the optional Qt viewer with `pip install 'grip-py[debug]'`. Importing
+`grip_py` or `grip_py.debug` requires no Qt installation. To capture or export
+a snapshot without a desktop, use `GraphModel(grok).refresh()` from
+`grip_py.debug`, then call the frame's `write_json(path)` method.
+
+To open the viewer in its own window, try this sample runtime:
+
+```python
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication
+from grip_py import GripRegistry, Grok, create_atom_value_tap
+from grip_py.debug.qt import GripGraphView
+
+app = QApplication([])
+registry = GripRegistry()
+count = registry.add("Count", 0)
+grok = Grok(registry)
+tap = create_atom_value_tap(count, initial=0)
+grok.main_home_context.register_tap(tap)
+visible_count = grok.query(count)
+
+timer = QTimer()
+timer.timeout.connect(lambda: tap.set(visible_count.get() + 1))
+timer.start(1000)
+view = GripGraphView(grok)
+view.resize(900, 500)
+view.show()
+try:
+    app.exec()
+finally:
+    timer.stop()
+    grok.close()
+```
+
+When embedding in an existing Qt application, give the view a parent and use
+the application's existing event loop. The viewer lists contexts, providers,
+consumer values, and their relationships. It refreshes while visible and
+marks changes between bounded value previews. **Dump Graph** exports the
+frame shown in the viewer. Set `refresh_interval_ms=None` for manual refresh.

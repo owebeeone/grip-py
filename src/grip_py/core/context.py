@@ -6,11 +6,16 @@ import random
 import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING
 
 from .drip import Drip
+from .graph import ContextOwnership
 from .grip import Grip
 from .interfaces import Grok, GripContextLike as GripContextLikeProto, GripContextNode, Tap, TapFactory
+
+
+if TYPE_CHECKING:
+    from .matcher import MatchingContext
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,11 +38,15 @@ class GripContext:
     id: str
     _context_node: GripContextNode
     _named_child_contexts: dict[str, weakref.ReferenceType[GripContext]]
-    _named_matching_contexts: dict[str, weakref.ReferenceType[Any]]
+    _named_matching_contexts: dict[str, weakref.ReferenceType[MatchingContext]]
+    _matching_owner: MatchingContext | None
+    _graph_ownership: ContextOwnership
 
     def __init__(self, engine: Grok, context_id: str | None = None):
         self._grok = engine
         self.id = context_id or f"ctx_{random.randint(1, 2_000_000_000):x}"
+        self._graph_ownership = ContextOwnership()
+        self._matching_owner = None
         self._context_node = engine.ensure_node(self)
         self._named_child_contexts = {}
         self._named_matching_contexts = {}
@@ -148,13 +157,13 @@ class GripContext:
     def get_or_create_matching_context(
         self,
         key: str,
-        init: Callable[[Any], None] | None = None,
+        init: Callable[[MatchingContext], None] | None = None,
         *,
         source_id: str | None = None,
         presentation_id: str | None = None,
         source_priority: int = 0,
         presentation_priority: int = 0,
-    ):
+    ) -> MatchingContext:
         """Return a live named matching context or create and initialize one."""
         existing_ref = self._named_matching_contexts.get(key)
         existing = existing_ref() if existing_ref is not None else None
@@ -176,6 +185,8 @@ class GripContext:
             context_id=presentation_id or _make_context_child_id(self.id, key, "presentation"),
         )
         matching = MatchingContext(home, presentation)
+        home._matching_owner = matching
+        presentation._matching_owner = matching
         self._named_matching_contexts[key] = weakref.ref(
             matching,
             lambda _ref, cache=self._named_matching_contexts, cache_key=key: cache.pop(cache_key, None),

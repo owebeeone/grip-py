@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from .graph import ProducerRecord
 from .grip import Grip
 from .interfaces import Grok, GripContext, GripContextNode, Tap, TapFactory
 from .query_evaluator import EvaluationDelta, TapAttribution
@@ -32,17 +33,37 @@ class SimpleResolver:
         home_context = context.get_grip_home_context()
         home_node = home_context._get_context_node()
 
-        outputs = tuple(getattr(tap_or_factory, "provides", tuple()) or ())
-        producer_record = home_node.get_or_create_producer_record(
-            tap_or_factory,
-            outputs if outputs else None,
-        )
-        tap = producer_record.tap
+        if home_node.get_producer_record(tap_or_factory) is not None:
+            return
 
-        if tap.get_home_context() is None:
+        producers = home_node.get_producers()
+        declared_outputs = tuple(tap_or_factory.provides)
+        for grip in declared_outputs:
+            existing = producers.get(grip)
+            if existing is not None and existing.tap is not tap_or_factory:
+                raise ValueError(f"Grip {grip.key} already has a producer in context {home_context.id}")
+
+        producer_record = ProducerRecord(tap_or_factory)
+        tap = producer_record.tap
+        attached_home = tap.get_home_context()
+        if attached_home is not None and attached_home is not home_context:
+            raise ValueError(f"Tap is already attached to context {attached_home.id}")
+        if home_node.get_producer_record(tap) is not None:
+            return
+
+        actual_outputs = tuple(tap.get_provides())
+        for grip in dict.fromkeys((*tap.provides, *actual_outputs)):
+            if grip in producers:
+                raise ValueError(f"Grip {grip.key} already has a producer in context {home_context.id}")
+
+        producer_record.outputs.update(actual_outputs)
+        home_node.remember_producer_record(producer_record)
+        if attached_home is None:
             tap.on_attach(home_context)
 
-        for grip in tap.get_provides():
+        for grip in actual_outputs:
+            if grip not in producers:
+                home_node.record_producer(grip, producer_record)
             self._recompute_grip(grip)
 
     def remove_producer(self, context: GripContext, tap: Tap) -> None:

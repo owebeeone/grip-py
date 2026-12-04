@@ -105,19 +105,23 @@ def test_tap_matcher_supports_factory_bindings() -> None:
         )
     )
 
-    drip = grok.query(out, presentation)
-    assert drip.get() == 0
+    try:
+        drip = grok.query(out, presentation)
+        assert drip.get() == 0
 
-    selector_source.set("x")
-    _wait_until(lambda: drip.get() == 9)
-    assert drip.get() == 9
-    assert factory.build_count == 1
+        selector_source.set("x")
+        _wait_until(lambda: drip.get() == 9)
+        assert drip.get() == 9
+        assert factory.build_count == 1
 
-    selector_source.set("none")
-    _wait_until(lambda: _resolved_tap(presentation, out) is None)
-    assert _resolved_tap(presentation, out) is None
+        selector_source.set("none")
+        _wait_until(lambda: _resolved_tap(presentation, out) is None)
+        assert _resolved_tap(presentation, out) is None
 
-    selector_source.set("x")
-    _wait_until(lambda: drip.get() == 9 and factory.build_count == 2)
-    assert drip.get() == 9
-    assert factory.build_count == 2
+        selector_source.set("x")
+        _wait_until(lambda: drip.get() == 9 and factory.build_count == 2)
+        assert drip.get() == 9
+        assert factory.build_count == 2
+    finally:
+        matcher.remove_binding("factory")
+        grok.close()
