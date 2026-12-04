@@ -1,0 +1,24 @@
+[project]
+name = "grip-py"
+branch = "main"
+remote = "origin"
+tag_prefix = "v"
+github_repo = "owebeeone/grip-py"
+
+[python]
+version = "static"
+manifest = "pyproject.toml"
+lockfiles = ["uv.lock"]
+lock_command = ["uv", "lock", "--python", "3.12"]
+
+[release]
+# Builds, tests against the built wheel with published dependencies only, and
+# smoke-tests fresh wheel/sdist installs. Release dependencies first.
+checks = [
+    ["uv", "run", "--no-project", "--python", "3.12", "python", "scripts/check_release.py"],
+]
+github_notes = """
+grip-py {tag}: the GRIP reactive state graph for Python (grips, taps, drips, contexts, destination and home parameters, matchers, and async taps).
+The GitHub Release starts .github/workflows/publish.yml, which reruns the
+release checks and uploads through PyPI trusted publishing.
+"""

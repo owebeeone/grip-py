@@ -203,7 +203,10 @@ def test_async_stream_tap_retries_failed_streams_until_detached() -> None:
         ctx = grok.main_presentation_context.create_child()
         drip = grok.query(out, ctx)
         unsubscribe = drip.subscribe_priority(lambda _value: None)
-        await asyncio.sleep(0.02)
+        # The retry runs on the event loop; wait for it rather than assuming a fixed delay suffices.
+        deadline = asyncio.get_running_loop().time() + 1.0
+        while subscribe_count < 2 and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.005)
         assert subscribe_count == 2
 
         controller.push("after-retry")
