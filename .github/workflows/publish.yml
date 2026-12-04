@@ -33,17 +33,21 @@ jobs:
 
       - name: Require package and release version agreement
         run: |
+          python -m pip install packaging==25.0
           python - <<'PY'
           import os
           from pathlib import Path
           import tomllib
+
+          from packaging.version import Version
 
           project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
           if project["name"] != "grip-py":
               raise SystemExit("Expected the grip-py distribution")
           version = project["version"]
           tag = os.environ["RELEASE_TAG"]
-          if tag and tag != f"v{version}":
+          # Tags use SemVer spelling (v1.2.3-rc.1); metadata uses PEP 440 (1.2.3rc1).
+          if tag and Version(tag.removeprefix("v")) != Version(version):
               raise SystemExit(f"Release tag {tag!r} does not match v{version}")
           print(f"Verifying grip-py {version}")
           PY
