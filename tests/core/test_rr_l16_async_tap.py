@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from collections.abc import Callable
 from typing import Any
@@ -23,6 +24,119 @@ async def _until(predicate: Callable[[], bool], timeout: float = 2.0) -> None:
         if time.monotonic() > deadline:
             raise AssertionError("condition not reached before timeout")
         await asyncio.sleep(0.005)
+
+
+def _until_sync(predicate: Callable[[], bool], timeout: float = 2.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() > deadline:
+            raise AssertionError("condition not reached before timeout")
+        time.sleep(0.005)
+
+
+def _build_param_tap_scenario() -> tuple[
+    Grok, Any, Grip[Any], list[tuple[asyncio.AbstractEventLoop, int]], Any, Any
+]:
+    """Grok with an async tap whose fetch depends on a destination parameter."""
+    from grip_core.core.atom_tap import create_atom_value_tap
+
+    registry = GripRegistry()
+    out = registry.add("Out", 0)
+    param = registry.add("Param", 1)
+    controller_grip = registry.add("Controller", value_type=object)
+    grok = Grok(registry)
+
+    ctx = grok.main_presentation_context.create_child()
+    param_source = create_atom_value_tap(param, initial=1)
+    ctx.register_tap(param_source)
+
+    fetch_sites: list[tuple[asyncio.AbstractEventLoop, int]] = []
+
+    async def fetcher(params: AsyncTapParams) -> dict[Grip[Any], Any]:
+        fetch_sites.append((asyncio.get_running_loop(), threading.get_ident()))
+        await asyncio.sleep(0.005)
+        return {out: int(params.destination_params[param] or 0) * 10}
+
+    tap = create_async_tap(
+        provides=[out],
+        destination_param_grips=[param],
+        controller_grip=controller_grip,
+        fetcher=fetcher,
+    )
+    grok.main_home_context.register_tap(tap)
+    return grok, ctx, out, fetch_sites, param_source, controller_grip
+
+
+def _assert_all_on_engine_loop(
+    grok: Grok, fetch_sites: list[tuple[asyncio.AbstractEventLoop, int]]
+) -> None:
+    engine_loop = grok.get_async_loop()
+    assert fetch_sites
+    assert all(loop is engine_loop for loop, _ in fetch_sites)
+    assert len({thread_id for _, thread_id in fetch_sites}) == 1
+
+
+def test_async_tap_fetches_for_a_synchronous_caller() -> None:
+    """GRIP-3 scenario A: no running loop in the caller."""
+    grok, ctx, out, fetch_sites, param_source, controller_grip = _build_param_tap_scenario()
+    drip = grok.query(out, ctx)
+
+    _until_sync(lambda: drip.get() == 10)
+    param_source.set(2)
+    _until_sync(lambda: drip.get() == 20)
+
+    controller = grok.query(controller_grip, ctx).get()
+    assert controller is not None
+    controller.refresh(force_refetch=True)
+    _until_sync(lambda: len(fetch_sites) == 3)
+
+    _assert_all_on_engine_loop(grok, fetch_sites)
+    grok.close()
+
+
+def test_async_tap_fetches_on_engine_loop_inside_asyncio_run() -> None:
+    """GRIP-3 scenario B: first fetch and refetch share the engine loop."""
+
+    async def scenario() -> None:
+        grok, ctx, out, fetch_sites, param_source, _ = _build_param_tap_scenario()
+        drip = grok.query(out, ctx)
+        await _until(lambda: drip.get() == 10)
+        param_source.set(3)
+        await _until(lambda: drip.get() == 30)
+
+        _assert_all_on_engine_loop(grok, fetch_sites)
+        assert asyncio.get_running_loop() is not grok.get_async_loop()
+        grok.close()
+
+    asyncio.run(scenario())
+
+
+def test_async_tap_fetches_for_a_foreign_thread_caller() -> None:
+    """GRIP-3: a non-main thread without a loop (for example a Qt GUI thread)."""
+    errors: list[BaseException] = []
+    result: dict[str, Any] = {}
+
+    def worker() -> None:
+        try:
+            grok, ctx, out, fetch_sites, param_source, _ = _build_param_tap_scenario()
+            drip = grok.query(out, ctx)
+            _until_sync(lambda: drip.get() == 10)
+            param_source.set(4)
+            _until_sync(lambda: drip.get() == 40)
+            _assert_all_on_engine_loop(grok, fetch_sites)
+            result["caller_thread"] = threading.get_ident()
+            result["fetch_thread"] = fetch_sites[0][1]
+            grok.close()
+        except BaseException as exc:  # pragma: no cover - surfaced below
+            errors.append(exc)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    thread.join(timeout=5.0)
+    assert not thread.is_alive()
+    if errors:
+        raise errors[0]
+    assert result["caller_thread"] != result["fetch_thread"]
 
 
 def test_aborted_fetch_is_not_reported_as_success() -> None:

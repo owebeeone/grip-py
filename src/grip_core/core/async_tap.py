@@ -204,17 +204,31 @@ class AsyncTap(BaseTap):
         self._dest_grips_by_id = {}
         self._last_values_by_key = {}
 
+    # Threading model: every piece of per-destination and per-key state, and
+    # every task, lives on the engine's shared loop (``Grok.get_async_loop()``).
+    # Entry points that can be called from any thread (``produce``, controller
+    # methods, disconnect/detach) run their work on that loop through
+    # ``_run_on_engine_loop``, so fetches run in one place whether the caller
+    # is synchronous, inside its own ``asyncio.run``, or on a GUI thread.
+
     def on_disconnect(self, dest_context: GripContext, grip: Grip[Any]) -> None:
         super().on_disconnect(dest_context, grip)
+        self._run_on_engine_loop(self._disconnect_on_loop, dest_context.id)
+
+    def _disconnect_on_loop(self, destination_id: str) -> None:
         if self._producer is not None:
             has_destination = any(
-                node.id == dest_context.id for node in self._producer.get_destinations()
+                node.id == destination_id for node in self._producer.get_destinations()
             )
             if has_destination:
                 return
-        self._detach_destination(dest_context.id)
+        self._detach_destination(destination_id)
 
     def on_detach(self) -> None:
+        self._run_on_engine_loop(self._detach_on_loop)
+        super().on_detach()
+
+    def _detach_on_loop(self) -> None:
         for task in tuple(self._inflight_by_key.values()):
             if not task.done():
                 task.cancel()
@@ -243,9 +257,11 @@ class AsyncTap(BaseTap):
             if not cleanup_task.done():
                 cleanup_task.cancel()
         self._cleanup_tasks.clear()
-        super().on_detach()
 
     def produce(self, *, dest_context: GripContext | None = None) -> None:
+        self._run_on_engine_loop(self._produce_on_loop, dest_context)
+
+    def _produce_on_loop(self, dest_context: GripContext | None) -> None:
         if dest_context is not None:
             if self._publish_to_added_grips(dest_context):
                 return
@@ -310,11 +326,11 @@ class AsyncTap(BaseTap):
         *,
         force_refetch: bool = False,
     ) -> None:
-        loop = None
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
+        """Start or join a fetch for ``ctx``. Runs on the engine loop."""
+        if self._producer is None or self._engine is None:
+            # Not attached, or detached before this call reached the loop.
             return
+        loop = asyncio.get_running_loop()
 
         destination_id = ctx.id
         request_params = self._get_request_params(ctx)
@@ -577,16 +593,19 @@ class AsyncTap(BaseTap):
             cleanup_task.cancel()
 
     def _create_controller(self, destination_id: str) -> AsyncTapController:
+        on_loop = self._run_on_engine_loop
         return AsyncTapController(
-            _retry=lambda force_refetch=False, did=destination_id: self._controller_retry(
-                did, force_refetch
+            _retry=lambda force_refetch=False, did=destination_id: on_loop(
+                self._controller_retry, did, force_refetch
             ),
-            _refresh=lambda force_refetch=False, did=destination_id: self._controller_refresh(
-                did, force_refetch
+            _refresh=lambda force_refetch=False, did=destination_id: on_loop(
+                self._controller_refresh, did, force_refetch
             ),
-            _reset=lambda did=destination_id: self._controller_reset(did),
-            _cancel_retry=lambda did=destination_id: self._controller_cancel_retry(did),
-            _abort=lambda did=destination_id: self._controller_abort(did),
+            _reset=lambda did=destination_id: on_loop(self._controller_reset, did),
+            _cancel_retry=lambda did=destination_id: on_loop(
+                self._controller_cancel_retry, did
+            ),
+            _abort=lambda did=destination_id: on_loop(self._controller_abort, did),
         )
 
     def _controller_retry(self, destination_id: str, force_refetch: bool = False) -> None:

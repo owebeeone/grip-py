@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
@@ -214,6 +216,47 @@ class BaseTap(ABC):
             self._destination_param_values.pop(context_id, None)
         for unsubscribe in unsubscribers:
             unsubscribe()
+
+    def _run_on_engine_loop(self, fn: Callable[..., None], *args: Any) -> None:
+        """Run ``fn(*args)`` on the engine's shared loop and wait for it.
+
+        Inline when the caller is already on that loop. From any other thread
+        (a synchronous caller, a caller inside its own ``asyncio.run``, a GUI
+        thread) the call is handed to the loop and this blocks until it has
+        run, so state is settled when the caller continues, exactly as for an
+        inline call. ``fn`` must not await; it may create tasks on the loop.
+        Raises ``RuntimeError`` if the engine loop has been closed. Does
+        nothing when the tap is not attached.
+        """
+        engine = self._engine
+        if engine is None:
+            return
+        loop = engine.get_async_loop()
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            fn(*args)
+            return
+
+        done = threading.Event()
+        outcome: list[BaseException] = []
+
+        def run() -> None:
+            try:
+                fn(*args)
+            except BaseException as exc:  # re-raised in the calling thread
+                outcome.append(exc)
+            finally:
+                done.set()
+
+        loop.call_soon_threadsafe(run)
+        while not done.wait(0.1):
+            if loop.is_closed():
+                raise RuntimeError("Grok async loop closed before the tap call ran")
+        if outcome:
+            raise outcome[0]
 
     @staticmethod
     def _subscribe_async_skip_initial(
