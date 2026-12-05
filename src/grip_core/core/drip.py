@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import inspect
 import logging
 import threading
@@ -21,17 +22,26 @@ VoidCallback = Callable[[], None]
 
 _SCALAR_TYPES = (type(None), bool, int, float, str, bytes)
 _LOGGER = logging.getLogger(__name__)
-_GLOBAL_CANCELLED_TASKS: set[asyncio.Task[None]] = set()
-_GLOBAL_CANCELLED_TASKS_LOCK = threading.Lock()
+# asyncio keeps only weak references to tasks. Delivery tasks are held here
+# while they run so they are never collected mid-delivery (GRIP-15).
+_LIVE_DELIVERY_TASKS: set[asyncio.Task[None]] = set()
+_LIVE_DELIVERY_TASKS_LOCK = threading.Lock()
 
 
 @dataclass(slots=True, eq=False)
 class _AsyncSubscription(Generic[T]):
-    """Internal async callback subscription state."""
+    """Internal async callback subscription state.
+
+    Values queue up in ``pending`` and a delivery task exists only while there
+    are values to deliver, so an idle subscription owns no pending task that
+    could be destroyed when its owner is garbage collected (GRIP-15).
+    """
 
     fn: AsyncSubscriber[T]
-    queue: asyncio.Queue[T | None] = field(default_factory=asyncio.Queue)
+    loop: asyncio.AbstractEventLoop
+    pending: collections.deque[T | None] = field(default_factory=collections.deque)
     task: asyncio.Task[None] | None = None
+    closed: bool = False
 
 
 class _WeakReferenceable:
@@ -155,7 +165,7 @@ class Drip(_WeakReferenceable, Generic[T]):
     def subscribe_async(self, fn: AsyncSubscriber[T]) -> Callable[[], None]:
         """Subscribe using an async callback with per-subscriber ordered delivery."""
         loop = self._resolve_loop_for_async_subscription()
-        subscription: _AsyncSubscription[T] = _AsyncSubscription(fn)
+        subscription: _AsyncSubscription[T] = _AsyncSubscription(fn, loop)
 
         def register() -> tuple[VoidCallback, ...]:
             with self._lock:
@@ -163,8 +173,7 @@ class Drip(_WeakReferenceable, Generic[T]):
                 self._async_subs.add(subscription)
                 first_callbacks = tuple(self._first_sub_callbacks) if was_empty else ()
                 current = self._value
-            subscription.task = loop.create_task(self._run_async_subscription(subscription))
-            subscription.queue.put_nowait(current)
+            self._enqueue_async_delivery(subscription, current)
             return first_callbacks
 
         first_callbacks = self._run_on_loop(loop, register)
@@ -177,19 +186,11 @@ class Drip(_WeakReferenceable, Generic[T]):
             except RuntimeError:
                 running = None
 
-            if running is loop:
+            if running is loop or loop.is_closed():
                 removed = self._remove_async_subscriber(subscription)
                 if not removed:
                     return
-                self._cancel_subscription_task(subscription.task)
-                self._schedule_zero_check_if_needed()
-                return
-
-            if loop.is_closed():
-                removed = self._remove_async_subscriber(subscription)
-                if not removed:
-                    return
-                self._cancel_subscription_task(subscription.task)
+                self._cancel_subscription_task(self._close_async_subscription(subscription))
                 self._schedule_zero_check_if_needed()
                 return
 
@@ -268,10 +269,38 @@ class Drip(_WeakReferenceable, Generic[T]):
             self._async_subs.remove(subscription)
             return True
 
-    async def _run_async_subscription(self, subscription: _AsyncSubscription[T]) -> None:
+    @staticmethod
+    def _close_async_subscription(
+        subscription: _AsyncSubscription[T],
+    ) -> asyncio.Task[None] | None:
+        """Stop further deliveries; return the delivery task still running, if any."""
+        subscription.closed = True
+        subscription.pending.clear()
+        task = subscription.task
+        subscription.task = None
+        return task
+
+    def _enqueue_async_delivery(self, subscription: _AsyncSubscription[T], value: T | None) -> None:
+        """Queue ``value`` and start a delivery task if none is running.
+
+        Runs on the subscription's loop thread (or inline while that loop is not
+        running), so ``pending`` and ``task`` need no extra locking.
+        """
+        if subscription.closed:
+            return
+        subscription.pending.append(value)
+        if subscription.task is not None:
+            return
+        task = subscription.loop.create_task(self._deliver_async_subscription(subscription))
+        subscription.task = task
+        with _LIVE_DELIVERY_TASKS_LOCK:
+            _LIVE_DELIVERY_TASKS.add(task)
+        task.add_done_callback(_drop_live_delivery_task)
+
+    async def _deliver_async_subscription(self, subscription: _AsyncSubscription[T]) -> None:
         try:
-            while True:
-                value = await subscription.queue.get()
+            while subscription.pending and not subscription.closed:
+                value = subscription.pending.popleft()
                 try:
                     result = subscription.fn(value)
                     if not inspect.isawaitable(result):
@@ -282,11 +311,21 @@ class Drip(_WeakReferenceable, Generic[T]):
                 except Exception as exc:
                     self._handle_callback_exception(exc)
         except asyncio.CancelledError:
+            self._end_async_subscription(subscription)
             return
-        finally:
-            removed = self._remove_async_subscriber(subscription)
-            if removed:
-                self._schedule_zero_check_if_needed()
+        except BaseException:
+            self._end_async_subscription(subscription)
+            raise
+        # Idle: drop the task so the next value starts a new one. No await
+        # separates the empty check above from this point.
+        if subscription.task is asyncio.current_task():
+            subscription.task = None
+
+    def _end_async_subscription(self, subscription: _AsyncSubscription[T]) -> None:
+        self._close_async_subscription(subscription)
+        removed = self._remove_async_subscriber(subscription)
+        if removed:
+            self._schedule_zero_check_if_needed()
 
     def _dispatch_async_subscribers(
         self,
@@ -294,10 +333,7 @@ class Drip(_WeakReferenceable, Generic[T]):
         value: T | None,
     ) -> None:
         for subscription in subscriptions:
-            task = subscription.task
-            if task is None or task.done():
-                continue
-            subscription.queue.put_nowait(value)
+            self._enqueue_async_delivery(subscription, value)
 
     def _schedule_zero_check_if_needed(self) -> None:
         with self._lock:
@@ -457,18 +493,12 @@ class Drip(_WeakReferenceable, Generic[T]):
             return old == new
         return old is new
 
-    def _cancel_subscription_task(self, task: asyncio.Task[None] | None) -> None:
+    @staticmethod
+    def _cancel_subscription_task(task: asyncio.Task[None] | None) -> None:
+        # The task stays strongly referenced in _LIVE_DELIVERY_TASKS until done.
         if task is None or task.done():
             return
-        with _GLOBAL_CANCELLED_TASKS_LOCK:
-            _GLOBAL_CANCELLED_TASKS.add(task)
-        task.add_done_callback(self._drop_cancelled_task_ref)
         task.cancel()
-
-    @staticmethod
-    def _drop_cancelled_task_ref(task: asyncio.Task[None]) -> None:
-        with _GLOBAL_CANCELLED_TASKS_LOCK:
-            _GLOBAL_CANCELLED_TASKS.discard(task)
 
     async def _unsubscribe_async_subscription(
         self,
@@ -477,7 +507,7 @@ class Drip(_WeakReferenceable, Generic[T]):
         removed = self._remove_async_subscriber(subscription)
         if not removed:
             return
-        await self._cancel_and_await_tasks((subscription.task,))
+        await self._cancel_and_await_tasks((self._close_async_subscription(subscription),))
         self._schedule_zero_check_if_needed()
 
     async def _cancel_and_await_tasks(
@@ -498,7 +528,13 @@ class Drip(_WeakReferenceable, Generic[T]):
         self,
         subscriptions: tuple[_AsyncSubscription[T], ...],
     ) -> None:
-        tasks = tuple(subscription.task for subscription in subscriptions)
+        tasks = tuple(
+            task
+            for task in (
+                self._close_async_subscription(subscription) for subscription in subscriptions
+            )
+            if task is not None and not task.done()
+        )
         if not tasks:
             return
 
@@ -520,3 +556,8 @@ class Drip(_WeakReferenceable, Generic[T]):
 
         future = asyncio.run_coroutine_threadsafe(self._cancel_and_await_tasks(tasks), loop)
         future.result()
+
+
+def _drop_live_delivery_task(task: asyncio.Task[None]) -> None:
+    with _LIVE_DELIVERY_TASKS_LOCK:
+        _LIVE_DELIVERY_TASKS.discard(task)

@@ -40,11 +40,10 @@ def _wait_until(predicate, timeout: float = 1.0) -> None:
     raise AssertionError("condition not satisfied before timeout")
 
 
-def test_tap_matcher_switches_taps_based_on_home_query_values() -> None:
-    registry = GripRegistry()
+def test_tap_matcher_switches_taps_based_on_home_query_values(grok: Grok) -> None:
+    registry = grok.get_registry()
     selector = registry.add("Selector", "none")
     out = registry.add("Out", 0)
-    grok = Grok(registry)
 
     home = grok.main_home_context
     presentation = grok.main_presentation_context.create_child()
