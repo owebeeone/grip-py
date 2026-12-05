@@ -1,6 +1,6 @@
 [build-system]
 requires = [
-    "hatchling",
+    "hatchling>=1.27",
 ]
 build-backend = "hatchling.build"
 
@@ -10,13 +10,22 @@ version = "0.1.0rc1"
 authors = [
     { name = "Gianni Mariani", email = "gianni@mariani.ws" },
 ]
-description = "Python runtime package scaffold for GRIP."
+description = "GRIP for Python: a reactive state graph of grips, taps, drips and contexts."
 readme = "README.md"
+license = "LGPL-2.1-or-later"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 classifiers = [
-    "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: GNU Lesser General Public License v2 or later (LGPLv2+)",
+    "Intended Audience :: Developers",
     "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Software Development :: Libraries",
+    "Typing :: Typed",
 ]
 dependencies = []
 
@@ -41,3 +50,13 @@ packages = [
     "src/grip_core",
 ]
 
+[tool.hatch.build.targets.sdist]
+# Ship only what a rebuild and the test suite need. Hatchling always adds the
+# root .gitignore as well, and PKG-INFO is generated.
+only-include = [
+    "src",
+    "tests",
+    "README.md",
+    "LICENSE",
+    "pyproject.toml",
+]
