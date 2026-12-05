@@ -170,6 +170,15 @@ class BaseTap(ABC):
             return self._producer.publish(value_map, updater)
         return self._producer.publish_to_destination(dest_context, value_map, updater)
 
+    def _destination_grips(self, ctx: GripContext) -> frozenset[Grip[Any]]:
+        """Return the grips this tap currently serves to ``ctx``."""
+        if self._producer is None:
+            return frozenset()
+        destination = self._producer.get_destinations().get(ctx._get_context_node())
+        if destination is None:
+            return frozenset()
+        return frozenset(destination.get_grips())
+
     def create_destination_context(self, destination: Destination) -> TapDestinationContext | None:
         return None
 

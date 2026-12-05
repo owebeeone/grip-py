@@ -53,6 +53,7 @@ ResetFn = Callable[[AsyncStreamTapParams], Mapping[Grip[Any], Any]]
 @dataclass(slots=True)
 class _DestinationState:
     request_key: str | None = None
+    grips: frozenset[Grip[Any]] = frozenset()
 
 
 @dataclass(slots=True)
@@ -163,7 +164,9 @@ class AsyncStreamMultiTap(BaseTap):
 
     def _produce_on_loop(self, dest_context: GripContext | None) -> None:
         if dest_context is not None:
-            self._sync_destination(dest_context)
+            # The graph calls ``produce(dest_context=...)`` when a grip is added
+            # to an existing destination: replay the latest event to it (GRIP-7).
+            self._sync_destination(dest_context, replay_latest=True)
             return
         if self._producer is None:
             return
@@ -178,8 +181,13 @@ class AsyncStreamMultiTap(BaseTap):
     def produce_on_home_params(self, grip: Grip[Any]) -> None:
         self.produce()
 
-    def _sync_destination(self, ctx: GripContext) -> None:
-        """Attach ``ctx`` to the stream for its request key. Runs on the engine loop."""
+    def _sync_destination(self, ctx: GripContext, replay_latest: bool = False) -> None:
+        """Attach ``ctx`` to the stream for its request key. Runs on the engine loop.
+
+        With ``replay_latest``, grips added to a destination already attached to
+        the stream for its key get the cached latest event; no new stream is
+        opened for them.
+        """
         loop = self._get_runtime_loop()
         if loop is None or self._producer is None:
             return
@@ -189,6 +197,8 @@ class AsyncStreamMultiTap(BaseTap):
         request_key = self._request_key_of(params)
         state = self._destination_states.setdefault(destination_id, _DestinationState())
         self._dest_context_by_id[destination_id] = weakref.ref(ctx)
+        previous_grips = state.grips
+        state.grips = self._destination_grips(ctx)
 
         if request_key is None:
             self._remove_destination(destination_id)
@@ -197,6 +207,13 @@ class AsyncStreamMultiTap(BaseTap):
 
         request_key = str(request_key)
         if state.request_key == request_key:
+            if replay_latest and self._cache_latest:
+                stream = self._streams_by_key.get(request_key)
+                added = state.grips - previous_grips
+                if stream is not None and stream.has_latest_event and added:
+                    self._publish_event_to_destination(
+                        stream, destination_id, stream.latest_event, only=added
+                    )
             return
 
         self._detach_destination_from_stream(destination_id, state.request_key)
@@ -271,12 +288,15 @@ class AsyncStreamMultiTap(BaseTap):
         stream: _StreamState,
         destination_id: str,
         event: Any,
+        only: frozenset[Grip[Any]] | None = None,
     ) -> None:
         destination = self._dest_context(destination_id)
         if destination is None:
             self._detach_destination_from_stream(destination_id, stream.request_key)
             return
         values = dict(self._map_event(stream.params, event))
+        if only is not None:
+            values = {grip: value for grip, value in values.items() if grip in only}
         if values:
             self.publish(values, dest_context=destination)
 

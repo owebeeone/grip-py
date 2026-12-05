@@ -287,14 +287,6 @@ class AsyncTap(BaseTap):
             if ctx is not None:
                 self._produce_for_destination(ctx)
 
-    def _destination_grips(self, ctx: GripContext) -> frozenset[Grip[Any]]:
-        if self._producer is None:
-            return frozenset()
-        destination = self._producer.get_destinations().get(ctx._get_context_node())
-        if destination is None:
-            return frozenset()
-        return frozenset(destination.get_grips())
-
     def _publish_to_added_grips(self, ctx: GripContext) -> bool:
         """Serve grips newly added to a known destination without a new request.
 
