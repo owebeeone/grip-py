@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import asyncio
+import concurrent.futures
+from collections.abc import Callable
+from dataclasses import dataclass
 from threading import RLock
 from typing import Any
 
@@ -41,27 +44,68 @@ class TapMatcher:
         self._lock = RLock()
 
     def add_binding(self, binding: QueryBinding) -> None:
-        with self._lock:
-            result: AddBindingResult = self._evaluator.add_binding(binding)
-            for grip in result.new_inputs:
-                self._subscribe_to_grip(grip)
-            for grip in result.removed_inputs:
-                self._unsubscribe_from_grip(grip)
-
-            self._changed_grips.update(binding.query.conditions.keys())
-            self._evaluate()
+        self._run_serialized(lambda: self._add_binding_locked(binding))
 
     def remove_binding(self, binding_id: str) -> None:
-        with self._lock:
-            binding = self._evaluator.get_binding(binding_id)
-            if binding is not None:
-                self._changed_grips.update(binding.query.conditions.keys())
+        self._run_serialized(lambda: self._remove_binding_locked(binding_id))
 
-            result: RemoveBindingResult = self._evaluator.remove_binding(binding_id)
-            self._evaluate()
+    def _add_binding_locked(self, binding: QueryBinding) -> None:
+        result: AddBindingResult = self._evaluator.add_binding(binding)
+        for grip in result.new_inputs:
+            self._subscribe_to_grip(grip)
+        for grip in result.removed_inputs:
+            self._unsubscribe_from_grip(grip)
 
-            for grip in result.removed_inputs:
-                self._unsubscribe_from_grip(grip)
+        self._changed_grips.update(binding.query.conditions.keys())
+        self._evaluate()
+
+    def _remove_binding_locked(self, binding_id: str) -> None:
+        binding = self._evaluator.get_binding(binding_id)
+        if binding is not None:
+            self._changed_grips.update(binding.query.conditions.keys())
+
+        result: RemoveBindingResult = self._evaluator.remove_binding(binding_id)
+        self._evaluate()
+
+        for grip in result.removed_inputs:
+            self._unsubscribe_from_grip(grip)
+
+    def _run_serialized(self, fn: Callable[[], None]) -> None:
+        """Run matcher mutation on the Grok loop thread, under the matcher lock.
+
+        Input-change callbacks run on the loop thread and take the matcher lock.
+        Mutation work (drip subscribe/unsubscribe, tap attach) blocks until the
+        loop runs a callback, so doing it on another thread while holding the
+        lock deadlocks against those callbacks (GRIP-2). Running it on the loop
+        thread itself serializes it with the callbacks and never blocks the loop
+        on another thread.
+        """
+        loop = self._home_context.get_grok().get_async_loop()
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+
+        if running is loop or not loop.is_running():
+            with self._lock:
+                fn()
+            return
+
+        future: concurrent.futures.Future[None] = concurrent.futures.Future()
+
+        def on_loop() -> None:
+            if not future.set_running_or_notify_cancel():
+                return
+            try:
+                with self._lock:
+                    fn()
+            except BaseException as exc:
+                future.set_exception(exc)
+            else:
+                future.set_result(None)
+
+        loop.call_soon_threadsafe(on_loop)
+        future.result()
 
     def _subscribe_to_grip(self, grip: Grip[Any]) -> None:
         if grip in self._drip_subscriptions:
