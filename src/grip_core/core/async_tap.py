@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import weakref
+import logging
 import time
+import weakref
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -12,6 +13,8 @@ from typing import Any
 from .base_tap import BaseTap
 from .grip import Grip
 from .interfaces import GripContext
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(slots=True, frozen=True)
@@ -405,9 +408,17 @@ class AsyncTap(BaseTap):
             # destinations' state alone and let whoever cancelled it decide.
             self._forget_inflight_task(key)
             raise
-        except Exception as exc:  # pragma: no cover - covered in retry tests
+        except Exception as exc:
             error = exc
             values = {}
+            # Without a state grip nobody can observe the error; log it so it
+            # does not vanish. With one, consumers see it in the request state.
+            _LOGGER.log(
+                logging.DEBUG if self._state_grip is not None else logging.ERROR,
+                "AsyncTap fetch failed for request key %r",
+                key,
+                exc_info=exc,
+            )
 
         try:
             if values and self._cache_ttl_ms > 0:

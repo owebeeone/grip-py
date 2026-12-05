@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import weakref
 import inspect
+import logging
 import random
 import time
+import weakref
 from collections.abc import AsyncIterable, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -14,6 +15,8 @@ from typing import Any
 from .base_tap import BaseTap
 from .grip import Grip
 from .interfaces import GripContext
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(slots=True, frozen=True)
@@ -238,7 +241,14 @@ class AsyncStreamMultiTap(BaseTap):
             raise
         except BaseException as exc:
             if not stream.cancel_event.is_set():
-                self._on_error and self._on_error(exc, stream.request_key)
+                if self._on_error is not None:
+                    self._on_error(exc, stream.request_key)
+                else:
+                    _LOGGER.error(
+                        "AsyncStreamMultiTap stream failed for request key %r",
+                        stream.request_key,
+                        exc_info=exc,
+                    )
                 for destination_id in tuple(stream.destination_ids):
                     destination = self._dest_context(destination_id)
                     if destination is not None:

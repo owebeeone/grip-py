@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import heapq
+import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol
 
 TaskCallback = Callable[[], None]
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class TaskHandle(Protocol):
@@ -195,26 +198,33 @@ class TaskQueue:
                 try:
                     task.state = "running"
                     task.callback()
-                except Exception:
-                    # Keep queue draining; surface error through event loop later.
-                    loop = self._loop
-                    if loop is None:
-                        try:
-                            loop = asyncio.get_running_loop()
-                        except RuntimeError:
-                            loop = None
-                    if loop is not None and loop.is_running():
-                        loop.call_exception_handler(
-                            {
-                                "message": "TaskQueue task raised exception",
-                            }
-                        )
+                except Exception as exc:
+                    # Keep the queue draining; report the error through the
+                    # loop's exception handler when flushing on that loop, and
+                    # through logging otherwise.
+                    self._report_task_exception(exc)
                 finally:
                     if task.state != "cancelled":
                         task.state = "completed"
         finally:
             with self._lock:
                 self._is_flushing = False
+
+    def _report_task_exception(self, exc: Exception) -> None:
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        loop = self._loop if self._loop is not None else running
+        if loop is not None and loop is running:
+            loop.call_exception_handler(
+                {
+                    "message": "TaskQueue task raised exception",
+                    "exception": exc,
+                }
+            )
+            return
+        _LOGGER.error("TaskQueue task raised exception", exc_info=exc)
 
     def cancel_scheduled_flush(self) -> None:
         with self._lock:
