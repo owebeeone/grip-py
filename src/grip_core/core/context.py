@@ -36,7 +36,6 @@ _AUTO_CONTEXT_IDS = itertools.count(1)
 class GripContext:
     """Context node in the Grok DAG."""
 
-    kind = "GripContext"
     _grok: Grok
     id: str
     _context_node: GripContextNode
@@ -73,14 +72,6 @@ class GripContext:
     def is_root(self) -> bool:
         """Return ``True`` when this context has no parents."""
         return len(self._context_node.get_parent_nodes()) == 0
-
-    def submit_task(self, callback, priority: int = 0) -> None:
-        """Submit a task to this context's scheduler queue."""
-        self._context_node.submit_task(callback, priority)
-
-    def submit_weak_task(self, callback) -> None:
-        """Submit a weak task (ownership checked by runtime policy)."""
-        self._context_node.submit_weak_task(callback)
 
     def get_parents(self) -> tuple[ParentContext, ...]:
         """Return current parent contexts with priorities."""

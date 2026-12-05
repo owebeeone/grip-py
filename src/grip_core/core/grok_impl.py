@@ -13,7 +13,7 @@ from .grip import Grip, GripRegistry
 from .graph import GripContextNode, GrokGraph
 from .interfaces import Resolver, Tap
 from .query_evaluator import EvaluationDelta
-from .task_queue import TaskHandleContainer, TaskQueue
+from .task_queue import TaskQueue
 from .tap_resolver import SimpleResolver
 
 
@@ -64,28 +64,6 @@ class GrokImpl:
     def has_cycle(self, new_node: GripContextNode) -> bool:
         """Return ``True`` if the graph currently contains a cycle."""
         return self._graph.has_cycle(new_node)
-
-    def submit_task(
-        self,
-        callback,
-        priority: int,
-        holder: TaskHandleContainer | None = None,
-    ) -> None:
-        """Submit a queued callback to the Grok task queue."""
-        self._task_queue.submit(callback, priority=priority, holder=holder)
-
-    def submit_weak_task(
-        self,
-        callback,
-        holder: TaskHandleContainer | None = None,
-    ) -> None:
-        """Submit a weak task callback under the current weak-task policy."""
-        # Simplified policy: weak ownership checks should live in callbacks.
-        self._task_queue.submit(callback, priority=0, holder=holder)
-
-    def get_task_queue(self) -> TaskQueue:
-        """Return the internal task queue."""
-        return self._task_queue
 
     def get_async_loop(self) -> asyncio.AbstractEventLoop:
         """Return the internal asyncio loop used for runtime subscriptions."""

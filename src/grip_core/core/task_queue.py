@@ -159,23 +159,6 @@ class TaskQueue:
             heapq.heappush(self._heap, task)
         self._schedule_flush_if_needed()
 
-    def submit_weak_owner(
-        self,
-        owner_ref: Callable[[], object | None],
-        callback: Callable[[object], None],
-        priority: int = 0,
-        holder: TaskHandleContainer | None = None,
-    ) -> None:
-        """Schedule callback only if owner still exists at execution time."""
-
-        def run() -> None:
-            owner = owner_ref()
-            if owner is None:
-                return
-            callback(owner)
-
-        self.submit(run, priority=priority, holder=holder)
-
     def flush(self) -> None:
         with self._lock:
             if self._is_flushing:
@@ -225,10 +208,6 @@ class TaskQueue:
             )
             return
         _LOGGER.error("TaskQueue task raised exception", exc_info=exc)
-
-    def cancel_scheduled_flush(self) -> None:
-        with self._lock:
-            self._scheduled = False
 
     def _schedule_flush_if_needed(self) -> None:
         with self._lock:

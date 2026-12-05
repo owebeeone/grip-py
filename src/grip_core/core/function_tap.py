@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from .base_tap import BaseTap
@@ -36,13 +36,6 @@ class FunctionTapComputeArgs:
     def get_state(self, grip: Grip[Any]) -> Any:
         """Return state value maintained by this FunctionTap."""
         return self._tap.get_state(grip)
-
-    def __getattr__(self, name: str) -> Any:
-        """Compatibility: allow legacy compute(ctx) style usage."""
-        context = self.dest_context or self._tap.get_home_context()
-        if context is None:
-            raise AttributeError(name)
-        return getattr(context, name)
 
 
 class FunctionTapHandle(Protocol):

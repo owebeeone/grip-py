@@ -3,24 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any
 
 from .graph import ProducerRecord
 from .grip import Grip
 from .interfaces import Grok, GripContext, GripContextNode, Tap, TapFactory
 from .query_evaluator import EvaluationDelta, TapAttribution
-
-
-class IGripResolver(Protocol):
-    """Resolver interface."""
-
-    def add_producer(self, context: GripContext, tap: Tap | TapFactory) -> None: ...
-
-    def remove_producer(self, context: GripContext, tap: Tap) -> None: ...
-
-    def add_consumer(self, context: GripContext, grip: Grip[Any]) -> None: ...
-
-    def remove_consumer(self, context: GripContext, grip: Grip[Any]) -> None: ...
 
 
 @dataclass(slots=True, eq=False)
@@ -161,15 +149,6 @@ class SimpleResolver:
             for grip in tuple(node.get_consumers().keys()):
                 self._link_consumer(node, grip)
             todo.extend(node.get_children_nodes())
-
-    def _recompute_all(self) -> None:
-        nodes = self._grok.get_graph().values()
-        seen_grips: set[Grip[Any]] = set()
-        for node in nodes:
-            for grip in tuple(node.get_consumers().keys()):
-                seen_grips.add(grip)
-        for grip in seen_grips:
-            self._recompute_grip(grip)
 
     def _recompute_grip(self, grip: Grip[Any]) -> None:
         for node in self._grok.get_graph().values():

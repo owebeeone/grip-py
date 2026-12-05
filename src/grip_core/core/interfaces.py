@@ -8,7 +8,6 @@ from typing import Any, Protocol, runtime_checkable
 
 from .drip import Drip
 from .grip import Grip
-from .task_queue import TaskHandleContainer
 
 if False:  # pragma: no cover
     from .query_evaluator import EvaluationDelta
@@ -141,10 +140,6 @@ class GripContextNode(Protocol):
 
     def get_context(self) -> GripContext | None: ...
 
-    def submit_task(self, callback: Callable[[], None], priority: int) -> None: ...
-
-    def submit_weak_task(self, callback: Callable[[], None]) -> None: ...
-
     def get_parent_nodes(self) -> list[GripContextNode]: ...
 
     def get_parents_with_priority(self) -> tuple[ParentRef, ...]: ...
@@ -187,7 +182,6 @@ class GripContextNode(Protocol):
 
     def remove_consumer_for_grip(self, grip: Grip[Any]) -> None: ...
 
-    def purge_dangling_drips(self) -> int: ...
 
 
 @runtime_checkable
@@ -223,19 +217,6 @@ class Grok(Protocol):
     main_presentation_context: GripContext
 
     def has_cycle(self, new_node: GripContextNode) -> bool: ...
-
-    def submit_task(
-        self,
-        callback: Callable[[], None],
-        priority: int,
-        holder: TaskHandleContainer | None = None,
-    ) -> None: ...
-
-    def submit_weak_task(
-        self,
-        callback: Callable[[], None],
-        holder: TaskHandleContainer | None = None,
-    ) -> None: ...
 
     def ensure_node(self, ctx: GripContext) -> GripContextNode: ...
 

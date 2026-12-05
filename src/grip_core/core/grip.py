@@ -35,7 +35,7 @@ class Grip(Generic[T]):
 class GripRegistry:
     """Registry for defining and owning ``Grip`` instances.
 
-    The first version of grip-py only registers grip keys (not taps).
+    The registry owns grip keys only; taps are registered on contexts.
 
     Example:
         >>> registry = GripRegistry()

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 import weakref
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -11,7 +10,6 @@ from typing import TYPE_CHECKING, Any
 from .drip import Drip
 from .grip import Grip
 from .interfaces import Grok, Tap, TapDestinationContext, TapFactory
-from .task_queue import TaskHandleHolder
 
 
 if TYPE_CHECKING:
@@ -214,9 +212,7 @@ class GripContextNode:
     context_ref: weakref.ReferenceType[GripContext]
     parents: list[ParentRef]
     children: list[GripContextNode]
-    handle_holder: TaskHandleHolder
     resolved_providers: dict[Grip[Any], GripContextNode]
-    last_seen: float
 
     def __init__(self, grok: Grok, ctx: GripContext):
         self.grok = grok
@@ -224,23 +220,8 @@ class GripContextNode:
         self.context_ref: weakref.ReferenceType[GripContext] = weakref.ref(ctx)
         self.parents: list[ParentRef] = []
         self.children: list[GripContextNode] = []
-        self.handle_holder = TaskHandleHolder()
 
         self.resolved_providers: dict[Grip[Any], GripContextNode] = {}
-        self.last_seen = time.time()
-
-    def touch(self) -> None:
-        self.last_seen = time.time()
-
-    def get_last_seen(self) -> float:
-        return self.last_seen
-
-    def submit_task(self, callback: Callable[[], None], priority: int) -> None:
-        self.grok.submit_task(callback, priority, self.handle_holder)
-
-    def submit_weak_task(self, callback: Callable[[], None]) -> None:
-        # Simplified policy: strongly schedule callback for deterministic delivery.
-        self.grok.submit_weak_task(callback, self.handle_holder)
 
     def get_context(self) -> GripContext | None:
         return self.context_ref()
@@ -331,7 +312,6 @@ class GripContextNode:
             stack.remove(rec)
         stack.append(rec)
         self.producers[grip] = rec
-        self.touch()
 
     def get_or_create_producer_record(
         self,
@@ -382,7 +362,6 @@ class GripContextNode:
 
     def record_consumer(self, grip: Grip[Any], drip: Drip[Any]) -> None:
         self.consumers[grip] = drip
-        self.touch()
 
         # An externally retained drip keeps its source context reachable.
         ctx = self.get_context()
@@ -406,7 +385,6 @@ class GripContextNode:
             if not old.has_subscribers():
                 old.next(grip.default)
             self.consumers[grip] = old
-            self.touch()
             return old
 
         drip = Drip(initial=grip.default, loop=self.grok.get_async_loop())
@@ -447,9 +425,6 @@ class GripContextNode:
         self.unregister_source(grip)
         self.resolved_providers.pop(grip, None)
 
-    def purge_dangling_drips(self) -> int:
-        return len(self.consumers)
-
 
 @dataclass(slots=True, init=False, eq=False)
 class GrokGraph:
@@ -475,7 +450,6 @@ class GrokGraph:
         if prior is not None:
             existing = prior.get_context()
             if existing is ctx:
-                prior.touch()
                 return prior
             if existing is not None:
                 raise ValueError(f"Context id {ctx.id!r} is already used by a live context")
@@ -486,7 +460,6 @@ class GrokGraph:
         self._weak_nodes[ctx.id] = weakref.ref(node)
         finalizer = weakref.finalize(ctx, self._collected.append, weakref.ref(node))
         finalizer.atexit = False
-        node.touch()
         return node
 
     def reap_collected(self) -> None:
@@ -575,7 +548,7 @@ class GrokGraph:
         nodes_to_delete: list[GripContextNode] = []
         for node in self._nodes.values():
             context_gone = node.get_context() is None
-            no_consumers = node.purge_dangling_drips() == 0
+            no_consumers = not node.consumers
             if context_gone and no_consumers and len(node.children) == 0:
                 nodes_to_delete.append(node)
 

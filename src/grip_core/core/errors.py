@@ -1,4 +1,4 @@
-"""Core error types for grip-py."""
+"""Error types raised by grip_core."""
 
 
 class DuplicateGrip(ValueError):

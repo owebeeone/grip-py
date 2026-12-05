@@ -24,8 +24,8 @@ def test_function_tap_computes_from_context_value():
     source_tap = create_atom_value_tap(source, initial=5)
     grok.main_home_context.register_tap(source_tap)
 
-    def compute(ctx):
-        src = grok.query(source, ctx).get() or 0
+    def compute(args):
+        src = grok.query(source, args.dest_context).get() or 0
         return {out: src * 3}
 
     f_tap = create_function_tap(provides=[out], compute=compute)
@@ -58,12 +58,9 @@ def test_function_tap_recomputes_from_destination_and_home_params():
     c1.register_tap(c1_local)
     c2.register_tap(c2_local)
 
-    holder = {}
-
-    def compute(ctx):
-        tap = holder["tap"]
-        home_value = tap.get_home_param_value(home) or 0
-        local_value = tap.get_destination_param_value(ctx, local) or 0
+    def compute(args):
+        home_value = args.get_home_param(home) or 0
+        local_value = args.get_destination_param(local) or 0
         return {out: home_value + local_value}
 
     f_tap = create_function_tap(
@@ -72,7 +69,6 @@ def test_function_tap_recomputes_from_destination_and_home_params():
         home_param_grips=[home],
         compute=compute,
     )
-    holder["tap"] = f_tap
     grok.main_home_context.register_tap(f_tap)
 
     d1 = grok.query(out, c1)

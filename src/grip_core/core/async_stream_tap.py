@@ -6,7 +6,6 @@ import asyncio
 import inspect
 import logging
 import random
-import time
 import weakref
 from collections.abc import AsyncIterable, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field

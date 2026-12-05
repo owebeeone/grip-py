@@ -78,20 +78,6 @@ class QueryBuilder:
             }
         )
 
-    # grip-core naming parity helpers
-    def oneOf(self, grip: Grip[Any], value: Any, score: float = 100.0) -> QueryBuilder:
-        """Alias of :meth:`one_of` for grip-core naming parity."""
-        return self.one_of(grip, value, score)
-
-    def anyOf(
-        self,
-        grip: Grip[Any],
-        values: Sequence[Any],
-        score: float = 100.0,
-    ) -> QueryBuilder:
-        """Alias of :meth:`any_of` for grip-core naming parity."""
-        return self.any_of(grip, values, score)
-
     def _copy_on_write(self) -> None:
         if self._is_built:
             self._conditions = {

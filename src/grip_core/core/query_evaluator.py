@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -179,22 +179,6 @@ class QueryEvaluator:
         self._has_structural_changes = False
         return delta
 
-    def evaluate(self, get_value: Callable[[Grip[Any]], Any]) -> dict[Any, TapAttribution]:
-        """Evaluate all bindings against a value lookup callable."""
-        matches: list[MatchedTap] = []
-        for binding in self._bindings.values():
-            score = binding.query.match_score(get_value)
-            if score is None:
-                continue
-            matches.append(
-                MatchedTap(
-                    tap=binding.tap,
-                    score=float(binding.base_score) + float(score),
-                    binding_id=binding.id,
-                )
-            )
-        return self.attribute(matches)
-
     def attribute(self, matches: Iterable[MatchedTap]) -> dict[Any, TapAttribution]:
         """Assign output grips to winning taps by score then binding-id tie-break."""
         ordered = sorted(matches, key=lambda m: (-m.score, m.binding_id))
@@ -255,9 +239,6 @@ class QueryEvaluator:
                     )
 
         return EvaluationDelta(added=added, removed=removed)
-
-    def _all_inputs(self) -> set[Grip[Any]]:
-        return set(self._input_grip_ref_counts.keys())
 
     def _attribute_active_matches(self, snapshot: ContextSnapshot) -> dict[Any, TapAttribution]:
         if not self._use_cache:
