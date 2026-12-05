@@ -158,6 +158,9 @@ def test_async_tap_cleanup_delay_reuses_inflight_after_detach_and_reattach() -> 
         d1 = grok.query(out, ctx)
         await asyncio.sleep(0.02)
         grok.resolver.remove_consumer(ctx, out)
+        # The destination really detached; only the cleanup delay keeps the request.
+        assert ctx.id not in tap._dest_context_by_id
+        assert "1" not in tap._key_dest_ids
         await asyncio.sleep(0.02)
 
         d2 = grok.query(out, ctx)

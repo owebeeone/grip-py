@@ -130,14 +130,21 @@ class ProducerRecord:
 
     def remove_destination_grip_for_context(self, dest_node: GripContextNode, grip: Grip[Any]) -> None:
         destination = self._destinations.get(dest_node)
-        if destination is None:
+        if destination is None or grip not in destination.get_grips():
             return
         dest_ctx = dest_node.get_context()
+        if len(destination.get_grips()) > 1:
+            # Other grips keep the destination: the tap sees it still registered.
+            if dest_ctx is not None:
+                self.tap.on_disconnect(dest_ctx, grip)
+            destination.remove_grip(grip)
+            return
+        # Last grip: drop the destination first so the tap sees it has left and
+        # releases its per-destination state.
+        destination.remove_grip(grip)
+        self.remove_destination_for_context(dest_node)
         if dest_ctx is not None:
             self.tap.on_disconnect(dest_ctx, grip)
-        destination.remove_grip(grip)
-        if not destination.get_grips():
-            self.remove_destination_for_context(dest_node)
 
     def detach(self) -> None:
         """Detach all destinations and release the tap."""
