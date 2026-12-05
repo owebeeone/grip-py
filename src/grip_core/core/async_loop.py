@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import atexit
 import asyncio
+import logging
 import threading
 from dataclasses import dataclass
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(slots=True, init=False, eq=False)
@@ -29,10 +32,18 @@ class _AsyncLoopThread:
         self._thread.start()
 
     def _run_loop(self) -> None:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
+        try:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+        except Exception:
+            _LOGGER.exception("grip-py shared async loop failed to start")
+            # Release waiters; get_loop() reports the failure.
+            self._ready.set()
+            return
         self._loop = loop
-        self._ready.set()
+        # Report ready only once the loop is actually running, so callers of
+        # get_loop() never observe a loop that is not yet running (GRIP-12).
+        loop.call_soon(self._ready.set)
         loop.run_forever()
         pending = [task for task in asyncio.all_tasks(loop) if not task.done()]
         for task in pending:
@@ -44,7 +55,7 @@ class _AsyncLoopThread:
     def get_loop(self) -> asyncio.AbstractEventLoop:
         self._ready.wait()
         loop = self._loop
-        if loop is None:  # pragma: no cover - defensive guard
+        if loop is None:
             raise RuntimeError("Async loop failed to initialize")
         return loop
 
