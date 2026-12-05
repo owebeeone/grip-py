@@ -16,11 +16,15 @@ from grip_core.core.grip import Grip, GripRegistry
 
 
 class StreamController:
+    """Feeds a stream that runs on the engine loop from the test's thread."""
+
     def __init__(self) -> None:
         self.queue: asyncio.Queue[str | None] = asyncio.Queue()
         self.cancelled = False
+        self.loop: asyncio.AbstractEventLoop | None = None
 
     async def iterable(self, cancel_event: asyncio.Event):
+        self.loop = asyncio.get_running_loop()
         try:
             while not cancel_event.is_set():
                 item = await self.queue.get()
@@ -30,11 +34,18 @@ class StreamController:
         finally:
             self.cancelled = True
 
+    def _put(self, value: str | None) -> None:
+        loop = self.loop
+        if loop is None:
+            self.queue.put_nowait(value)
+        else:
+            loop.call_soon_threadsafe(self.queue.put_nowait, value)
+
     def push(self, value: str) -> None:
-        self.queue.put_nowait(value)
+        self._put(value)
 
     def close(self) -> None:
-        self.queue.put_nowait(None)
+        self._put(None)
 
 
 async def _wait_for_value(drip: Drip[Any], expected: Any, timeout: float = 1.0) -> None:

@@ -116,26 +116,40 @@ class AsyncStreamMultiTap(BaseTap):
         self._dest_context_by_id = {}
         self._streams_by_key = {}
 
+    # Threading model: stream, destination and task state lives on the
+    # engine's shared loop (``Grok.get_async_loop()``). Entry points callable
+    # from any thread run their work there through ``_run_on_engine_loop``, so
+    # tasks are never created from a foreign thread.
+
     def on_disconnect(self, dest_context: GripContext, grip: Grip[Any]) -> None:
         super().on_disconnect(dest_context, grip)
+        self._run_on_engine_loop(self._disconnect_on_loop, dest_context.id)
+
+    def _disconnect_on_loop(self, destination_id: str) -> None:
         if self._producer is not None:
             for node, destination in self._producer.get_destinations().items():
-                if node.id != dest_context.id:
+                if node.id != destination_id:
                     continue
                 if len(destination.get_grips()) > 1:
                     return
                 break
-        self._remove_destination(dest_context.id)
+        self._remove_destination(destination_id)
 
     def on_detach(self) -> None:
+        self._run_on_engine_loop(self._detach_on_loop)
+        super().on_detach()
+
+    def _detach_on_loop(self) -> None:
         for stream in tuple(self._streams_by_key.values()):
             self._close_stream(stream)
         self._streams_by_key.clear()
         self._destination_states.clear()
         self._dest_context_by_id.clear()
-        super().on_detach()
 
     def produce(self, *, dest_context: GripContext | None = None) -> None:
+        self._run_on_engine_loop(self._produce_on_loop, dest_context)
+
+    def _produce_on_loop(self, dest_context: GripContext | None) -> None:
         if dest_context is not None:
             self._sync_destination(dest_context)
             return
@@ -147,14 +161,15 @@ class AsyncStreamMultiTap(BaseTap):
                 self._sync_destination(ctx)
 
     def produce_on_dest_params(self, dest_context: GripContext, grip: Grip[Any]) -> None:
-        self._sync_destination(dest_context)
+        self._run_on_engine_loop(self._sync_destination, dest_context)
 
     def produce_on_home_params(self, grip: Grip[Any]) -> None:
         self.produce()
 
     def _sync_destination(self, ctx: GripContext) -> None:
+        """Attach ``ctx`` to the stream for its request key. Runs on the engine loop."""
         loop = self._get_runtime_loop()
-        if loop is None:
+        if loop is None or self._producer is None:
             return
 
         destination_id = ctx.id
@@ -394,14 +409,10 @@ class AsyncStreamMultiTap(BaseTap):
                 task.cancel()
 
     def _get_runtime_loop(self) -> asyncio.AbstractEventLoop | None:
-        try:
-            return asyncio.get_running_loop()
-        except RuntimeError:
-            pass
+        """Return the engine loop, where every stream task of this tap runs."""
         if self._engine is None:
             return None
-        loop = self._engine.get_async_loop()
-        return loop if loop.is_running() else None
+        return self._engine.get_async_loop()
 
     @staticmethod
     def _set_cancel_event(stream: _StreamState) -> None:
