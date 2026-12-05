@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -122,3 +123,104 @@ def test_home_param_change_recomputes_all_destinations():
     assert d2.get() == 12
     assert tap.events
     assert {event.dest_context_id for event in tap.events} == {None}
+
+
+class LateResolvingPairTap(BaseTap):
+    """Publishes two params that resolve together, like a tap draining a finished fetch.
+
+    The first produce publishes the defaults. Later produces publish the resolved values,
+    then wait until the consumer has received the new first param, so the delivery lands
+    while the consumer is still binding its destination params.
+    """
+
+    def __init__(self, first: Grip[Any], second: Grip[Any], delivered: threading.Event):
+        super().__init__(provides=(first, second))
+        self.first = first
+        self.second = second
+        self.delivered = delivered
+        self.produce_calls = 0
+
+    def produce(self, *, dest_context=None) -> None:
+        self.produce_calls += 1
+        if self.produce_calls == 1:
+            self.publish({self.first: None, self.second: None}, dest_context=dest_context)
+            return
+        self.publish({self.first: 1.5, self.second: 2.5}, dest_context=dest_context)
+        self.delivered.wait(timeout=1.0)
+
+
+class PairConsumerTap(BaseTap):
+    def __init__(
+        self,
+        *,
+        output: Grip[Any],
+        first: Grip[Any],
+        second: Grip[Any],
+        delivered: threading.Event,
+    ):
+        super().__init__(provides=(output,), destination_param_grips=(first, second))
+        self.output = output
+        self.first = first
+        self.delivered = delivered
+
+    def produce(self, *, dest_context=None) -> None:
+        return
+
+    def produce_on_dest_params(self, dest_context, grip) -> None:
+        if grip is self.first:
+            self.delivered.set()
+
+
+def test_destination_param_delivered_during_bind_is_not_overwritten_by_snapshot():
+    registry = GripRegistry()
+    out = registry.add("Out", value_type=float)
+    first = registry.add("First", value_type=float)
+    second = registry.add("Second", value_type=float)
+    grok = Grok(registry)
+    delivered = threading.Event()
+
+    grok.main_home_context.register_tap(LateResolvingPairTap(first, second, delivered))
+    consumer = PairConsumerTap(output=out, first=first, second=second, delivered=delivered)
+    grok.main_home_context.register_tap(consumer)
+
+    ctx = grok.main_presentation_context.create_child()
+    try:
+        grok.query(out, ctx)
+
+        assert delivered.wait(timeout=1.0)
+        assert consumer.get_destination_param_value(ctx, second) == 2.5
+        assert consumer.get_destination_param_value(ctx, first) == 1.5
+    finally:
+        grok.close()
+
+
+def _run_to_completion(coroutine) -> None:
+    try:
+        coroutine.send(None)
+    except StopIteration:
+        return
+    raise AssertionError("callback awaited unexpectedly")
+
+
+def test_subscribe_skip_initial_delivers_first_value_that_differs_from_snapshot():
+    received: list[Any] = []
+    initial_values: list[Any] = []
+
+    def fake_subscribe(callback):
+        for value in initial_values:
+            _run_to_completion(callback(value))
+        return lambda: None
+
+    async def on_value(value: Any) -> None:
+        received.append(value)
+
+    # The first delivered value matches the snapshot: it is the initial echo and is skipped.
+    initial_values[:] = [10, 11]
+    BaseTap._subscribe_async_skip_initial(fake_subscribe, on_value, snapshot=10)
+    assert received == [11]
+
+    # The value changed between the snapshot and the subscription: it must not be dropped.
+    received.clear()
+    initial_values[:] = [11]
+    BaseTap._subscribe_async_skip_initial(fake_subscribe, on_value, snapshot=10)
+    assert received == [11]

@@ -140,15 +140,18 @@ class BaseTap(ABC):
         self._clear_home_param_subscriptions()
         for grip in self.home_param_grips:
             drip = self._engine.query(grip, self._home_context)
+            snapshot = drip.get()
             with self._param_lock:
-                self._home_param_values[grip] = drip.get()
+                self._home_param_values[grip] = snapshot
 
             async def on_value(value: Any, *, current_grip: Grip[Any] = grip) -> None:
                 with self._param_lock:
                     self._home_param_values[current_grip] = value
                 self.produce_on_home_params(current_grip)
 
-            unsubscribe = self._subscribe_async_skip_initial(drip.subscribe_async, on_value)
+            unsubscribe = self._subscribe_async_skip_initial(
+                drip.subscribe_async, on_value, snapshot=snapshot
+            )
             self._home_param_unsubscribers.append(unsubscribe)
 
     def _clear_home_param_subscriptions(self) -> None:
@@ -165,12 +168,17 @@ class BaseTap(ABC):
         with self._param_lock:
             if dest_context.id in self._destination_param_unsubscribers:
                 return
+            # Install the value map before subscribing: a param callback can fire while
+            # later params are still being bound, and its value must not be replaced by an
+            # older snapshot afterwards.
+            values = self._destination_param_values.setdefault(dest_context.id, {})
 
-        values: dict[Grip[Any], Any] = {}
         unsubscribers: list[Callable[[], None]] = []
         for grip in self.destination_param_grips:
             drip = self._engine.query(grip, dest_context)
-            values[grip] = drip.get()
+            snapshot = drip.get()
+            with self._param_lock:
+                values[grip] = snapshot
 
             async def on_value(
                 value: Any,
@@ -183,11 +191,12 @@ class BaseTap(ABC):
                     dest_values[current_grip] = value
                 self.produce_on_dest_params(ctx, current_grip)
 
-            unsubscribe = self._subscribe_async_skip_initial(drip.subscribe_async, on_value)
+            unsubscribe = self._subscribe_async_skip_initial(
+                drip.subscribe_async, on_value, snapshot=snapshot
+            )
             unsubscribers.append(unsubscribe)
 
         with self._param_lock:
-            self._destination_param_values[dest_context.id] = values
             self._destination_param_unsubscribers[dest_context.id] = unsubscribers
 
     def _clear_destination_param_subscriptions(self) -> None:
@@ -210,14 +219,31 @@ class BaseTap(ABC):
     def _subscribe_async_skip_initial(
         subscribe_fn: Callable[[Callable[[Any], Awaitable[None]]], Callable[[], None]],
         callback: Callable[[Any], Awaitable[None]],
+        *,
+        snapshot: Any,
     ) -> Callable[[], None]:
+        """Subscribe, skipping the initial delivery only when it echoes ``snapshot``.
+
+        The drip may change between reading ``snapshot`` and the subscription taking
+        effect; that first value is then a real update and is delivered.
+        """
         is_first = True
 
         async def wrapped(value: Any) -> None:
             nonlocal is_first
             if is_first:
                 is_first = False
-                return
+                if _same_param_value(value, snapshot):
+                    return
             await callback(value)
 
         return subscribe_fn(wrapped)
+
+
+def _same_param_value(a: Any, b: Any) -> bool:
+    if a is b:
+        return True
+    try:
+        return bool(a == b)
+    except Exception:
+        return False
