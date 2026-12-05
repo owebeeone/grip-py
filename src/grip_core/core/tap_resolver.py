@@ -180,16 +180,22 @@ class SimpleResolver:
                 previous.remove_destination_for_context(grip, consumer_node)
 
         if provider_node is None:
-            consumer_node.get_resolved_providers().pop(grip, None)
+            self._unlink_to_default(consumer_node, grip)
             return
 
         producer = provider_node.get_producers().get(grip)
         if producer is None:
-            consumer_node.get_resolved_providers().pop(grip, None)
+            self._unlink_to_default(consumer_node, grip)
             return
 
         producer.add_destination_grip(consumer_node, grip)
         consumer_node.set_resolved_provider(grip, provider_node)
+
+    @staticmethod
+    def _unlink_to_default(consumer_node: GripContextNode, grip: Grip[Any]) -> None:
+        """With no provider, the consumer falls back to the grip default."""
+        consumer_node.get_resolved_providers().pop(grip, None)
+        consumer_node.notify_consumers(grip, grip.default)
 
     def _resolve_provider_node(
         self,
