@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
@@ -30,6 +31,7 @@ class BaseTap(ABC):
     _destination_param_values: dict[str, dict[Grip[Any], Any]] = field(init=False)
     _destination_param_unsubscribers: dict[str, list[Callable[[], None]]] = field(init=False)
     _param_lock: RLock = field(init=False)
+    _watched_destination_refs: dict[str, weakref.ref[GripContext]] = field(init=False)
 
     def __init__(
         self,
@@ -51,6 +53,7 @@ class BaseTap(ABC):
         self._destination_param_values: dict[str, dict[Grip[Any], Any]] = {}
         self._destination_param_unsubscribers: dict[str, list[Callable[[], None]]] = {}
         self._param_lock = RLock()
+        self._watched_destination_refs: dict[str, weakref.ref[GripContext]] = {}
 
     def get_home_context(self) -> GripContext | None:
         return self._home_context
@@ -70,11 +73,14 @@ class BaseTap(ABC):
     def on_detach(self) -> None:
         self._clear_home_param_subscriptions()
         self._clear_destination_param_subscriptions()
+        with self._param_lock:
+            self._watched_destination_refs.clear()
         self._home_context = None
         self._engine = None
         self._producer = None
 
     def on_connect(self, dest_context: GripContext, grip: Grip[Any]) -> None:
+        self._watch_destination_context(dest_context)
         self._bind_destination_param_subscriptions(dest_context)
         # Default behavior: publish current values for destination.
         self.produce(dest_context=dest_context)
@@ -92,6 +98,55 @@ class BaseTap(ABC):
     @abstractmethod
     def produce(self, *, dest_context: GripContext | None = None) -> None:
         """Publish output values."""
+
+    def _watch_destination_context(self, dest_context: GripContext) -> None:
+        """Release tap-side state for ``dest_context`` once it is garbage collected.
+
+        Taps hold destination contexts only weakly. A consumer that only calls
+        ``query(...).get()`` never unsubscribes, so no disconnect arrives; this
+        watch is what lets such a context be collected and its parameter
+        subscriptions, request state and streams be released.
+        """
+        engine = self._engine
+        if engine is None:
+            return
+        destination_id = dest_context.id
+        with self._param_lock:
+            existing = self._watched_destination_refs.get(destination_id)
+            if existing is not None and existing() is dest_context:
+                return
+            loop = engine.get_async_loop()
+            tap_ref = weakref.ref(self)
+
+            def on_collected(ref: weakref.ref[GripContext]) -> None:
+                # Runs inside garbage collection on any thread: only hand off.
+                tap = tap_ref()
+                if tap is None:
+                    return
+                try:
+                    loop.call_soon_threadsafe(
+                        tap._on_destination_context_collected, destination_id, ref
+                    )
+                except RuntimeError:
+                    pass  # engine loop closed; nothing left to release
+
+            self._watched_destination_refs[destination_id] = weakref.ref(
+                dest_context, on_collected
+            )
+
+    def _on_destination_context_collected(
+        self, destination_id: str, ref: weakref.ref[GripContext]
+    ) -> None:
+        """Engine-loop handler for a collected destination context."""
+        with self._param_lock:
+            if self._watched_destination_refs.get(destination_id) is not ref:
+                return  # tap detached, or a newer context reused the id
+            del self._watched_destination_refs[destination_id]
+        self._clear_destination_param_subscriptions_for_context_id(destination_id)
+        self._release_collected_destination(destination_id)
+
+    def _release_collected_destination(self, destination_id: str) -> None:
+        """Drop subclass state for a collected destination. Runs on the engine loop."""
 
     def produce_on_dest_params(self, dest_context: GripContext, grip: Grip[Any]) -> None:
         self.produce(dest_context=dest_context)
@@ -186,8 +241,13 @@ class BaseTap(ABC):
                 value: Any,
                 *,
                 current_grip: Grip[Any] = grip,
-                ctx: GripContext = dest_context,
+                ctx_ref: weakref.ref[GripContext] = weakref.ref(dest_context),
             ) -> None:
+                # Weak: this callback lives in the parameter drip's subscriber
+                # set and must not keep the destination context alive.
+                ctx = ctx_ref()
+                if ctx is None:
+                    return
                 with self._param_lock:
                     dest_values = self._destination_param_values.setdefault(ctx.id, {})
                     dest_values[current_grip] = value

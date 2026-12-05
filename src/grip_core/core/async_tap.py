@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import weakref
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -138,7 +139,8 @@ class AsyncTap(BaseTap):
     _inflight_by_key: dict[str, asyncio.Task[dict[Grip[Any], Any]]]
     _cache_by_key: dict[str, _CacheEntry]
     _dest_key_by_id: dict[str, str]
-    _dest_context_by_id: dict[str, GripContext]
+    # Weak: a tap must not keep a destination context alive (GRIP-10).
+    _dest_context_by_id: dict[str, weakref.ref[GripContext]]
     _key_dest_ids: dict[str, set[str]]
     _cleanup_tasks: dict[str, asyncio.Task[None]]
     _retry_tasks_by_key: dict[str, asyncio.Task[None]]
@@ -258,6 +260,13 @@ class AsyncTap(BaseTap):
                 cleanup_task.cancel()
         self._cleanup_tasks.clear()
 
+    def _dest_context(self, destination_id: str) -> GripContext | None:
+        ref = self._dest_context_by_id.get(destination_id)
+        return ref() if ref is not None else None
+
+    def _release_collected_destination(self, destination_id: str) -> None:
+        self._detach_destination(destination_id)
+
     def produce(self, *, dest_context: GripContext | None = None) -> None:
         self._run_on_engine_loop(self._produce_on_loop, dest_context)
 
@@ -336,7 +345,7 @@ class AsyncTap(BaseTap):
         request_params = self._get_request_params(ctx)
         key = self._build_request_key(request_params)
 
-        self._dest_context_by_id[destination_id] = ctx
+        self._dest_context_by_id[destination_id] = weakref.ref(ctx)
         self._dest_grips_by_id.setdefault(destination_id, self._destination_grips(ctx))
         previous_key = self._dest_key_by_id.get(destination_id)
         if previous_key != key:
@@ -417,7 +426,7 @@ class AsyncTap(BaseTap):
                 for destination_id in destination_ids:
                     if self._latest_only and self._dest_key_by_id.get(destination_id) != key:
                         continue
-                    destination = self._dest_context_by_id.get(destination_id)
+                    destination = self._dest_context(destination_id)
                     if destination is not None and values:
                         self.publish(values, dest_context=destination)
                     self._set_state(
@@ -611,13 +620,13 @@ class AsyncTap(BaseTap):
     def _controller_retry(self, destination_id: str, force_refetch: bool = False) -> None:
         self._controller_abort(destination_id)
         self._controller_cancel_retry(destination_id)
-        destination = self._dest_context_by_id.get(destination_id)
+        destination = self._dest_context(destination_id)
         if destination is None:
             return
         self._produce_for_destination(destination, force_refetch=force_refetch)
 
     def _controller_refresh(self, destination_id: str, force_refetch: bool = False) -> None:
-        destination = self._dest_context_by_id.get(destination_id)
+        destination = self._dest_context(destination_id)
         if destination is None:
             return
         self._produce_for_destination(destination, force_refetch=force_refetch)
@@ -626,7 +635,7 @@ class AsyncTap(BaseTap):
         self._controller_abort(destination_id)
         self._controller_cancel_retry(destination_id)
 
-        destination = self._dest_context_by_id.get(destination_id)
+        destination = self._dest_context(destination_id)
         if destination is None:
             return
 
@@ -671,7 +680,7 @@ class AsyncTap(BaseTap):
     def _publish_state(self, destination_id: str) -> None:
         if self._state_grip is None:
             return
-        destination = self._dest_context_by_id.get(destination_id)
+        destination = self._dest_context(destination_id)
         if destination is None:
             return
         snapshot = self.get_request_state(destination)
@@ -680,7 +689,7 @@ class AsyncTap(BaseTap):
     def _publish_controller(self, destination_id: str) -> None:
         if self._controller_grip is None:
             return
-        destination = self._dest_context_by_id.get(destination_id)
+        destination = self._dest_context(destination_id)
         if destination is None:
             return
         controller = self._state_by_dest_id[destination_id].controller
@@ -705,7 +714,7 @@ class AsyncTap(BaseTap):
         state = self._state_by_dest_id.setdefault(destination_id, _DestinationState())
         now = time.time()
         previous = state.current_state
-        destination = self._dest_context_by_id.get(destination_id)
+        destination = self._dest_context(destination_id)
 
         if self._has_data_state(previous) and self._keep_stale_data_on_transition:
             retrieved_at = previous.retrieved_at or now
@@ -813,7 +822,7 @@ class AsyncTap(BaseTap):
                 return
             destination_ids = tuple(self._key_dest_ids.get(key, ()))
             for destination_id in destination_ids:
-                destination = self._dest_context_by_id.get(destination_id)
+                destination = self._dest_context(destination_id)
                 if destination is not None:
                     self._produce_for_destination(destination, force_refetch=True)
 
@@ -873,7 +882,7 @@ class AsyncTap(BaseTap):
                 return
             destination_ids = tuple(self._key_dest_ids.get(key, ()))
             for destination_id in destination_ids:
-                destination = self._dest_context_by_id.get(destination_id)
+                destination = self._dest_context(destination_id)
                 if destination is not None:
                     self._produce_for_destination(destination, force_refetch=True)
 

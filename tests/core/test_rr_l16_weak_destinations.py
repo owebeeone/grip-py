@@ -1,0 +1,123 @@
+"""Taps must not keep read-only destination contexts alive (GRIP-10).
+
+A consumer that only calls ``query(...).get()`` never unsubscribes, so the tap
+gets no disconnect. The tap must hold such a context weakly and release its
+state for it once the context is collected.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import gc
+import time
+import weakref
+from collections.abc import AsyncIterator, Callable
+from typing import Any
+
+import pytest
+
+from grip_core.core.async_stream_tap import AsyncStreamTapParams, create_async_stream_multi_tap
+from grip_core.core.async_tap import AsyncTapParams, create_async_tap
+from grip_core.core.atom_tap import create_atom_value_tap
+from grip_core.core.grip import Grip, GripRegistry
+from grip_core.core.grok import Grok
+
+CHILDREN = 20
+
+
+def _until_sync(predicate: Callable[[], bool], timeout: float = 2.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() > deadline:
+            raise AssertionError("condition not reached before timeout")
+        gc.collect()
+        time.sleep(0.01)
+
+
+def _get_only_children(
+    grok: Grok, out: Grip[Any], param: Grip[Any] | None, expected: Callable[[int], Any]
+) -> list[weakref.ref]:
+    refs: list[weakref.ref] = []
+    for index in range(CHILDREN):
+        ctx = grok.main_presentation_context.create_child()
+        if param is not None:
+            ctx.register_tap(create_atom_value_tap(param, initial=index % 2))
+        drip = grok.query(out, ctx)
+        _until_sync(lambda drip=drip, index=index: drip.get() == expected(index))
+        refs.append(weakref.ref(ctx))
+        del ctx, drip
+    return refs
+
+
+def _async_tap_releases_get_only_contexts(with_destination_param: bool) -> None:
+    registry = GripRegistry()
+    out = registry.add("Out", -1)
+    param = registry.add("Param", 0)
+    grok = Grok(registry)
+
+    async def fetcher(params: AsyncTapParams) -> dict[Grip[Any], Any]:
+        await asyncio.sleep(0)
+        return {out: params.destination_params.get(param, 7)}
+
+    tap = create_async_tap(
+        provides=[out],
+        destination_param_grips=[param] if with_destination_param else None,
+        cleanup_delay_ms=0,
+        fetcher=fetcher,
+    )
+    grok.main_home_context.register_tap(tap)
+
+    if with_destination_param:
+        refs = _get_only_children(grok, out, param, lambda index: index % 2)
+    else:
+        refs = _get_only_children(grok, out, None, lambda _index: 7)
+    _until_sync(lambda: not any(ref() is not None for ref in refs))
+    _until_sync(lambda: not tap._dest_context_by_id and not tap._state_by_dest_id)
+    _until_sync(lambda: not tap._destination_param_unsubscribers)
+    grok.close()
+
+
+def test_async_tap_releases_get_only_destination_contexts() -> None:
+    _async_tap_releases_get_only_contexts(with_destination_param=False)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "GRIP-10 remainder: the tap's subscription to a destination parameter drip "
+        "keeps the drip alive, and the graph's on_first callback on that drip "
+        "(graph.py record_consumer) holds the destination context strongly"
+    ),
+)
+def test_async_tap_with_destination_params_releases_get_only_destination_contexts() -> None:
+    _async_tap_releases_get_only_contexts(with_destination_param=True)
+
+
+def test_stream_tap_releases_get_only_destination_contexts_and_closes_streams() -> None:
+    registry = GripRegistry()
+    out = registry.add("Out", "")
+    grok = Grok(registry)
+    open_streams: list[int] = []
+
+    async def events(_: AsyncStreamTapParams, cancel_event: asyncio.Event) -> AsyncIterator[Any]:
+        open_streams.append(1)
+        try:
+            yield "live"
+            await cancel_event.wait()
+        finally:
+            open_streams.pop()
+
+    tap = create_async_stream_multi_tap(
+        provides=[out],
+        request_key_of=lambda _params: "shared",
+        subscribe=events,
+        map_event=lambda _params, event: {out: event},
+        cleanup_delay_ms=0,
+    )
+    grok.main_home_context.register_tap(tap)
+
+    refs = _get_only_children(grok, out, None, lambda _index: "live")
+    _until_sync(lambda: not any(ref() is not None for ref in refs))
+    _until_sync(lambda: not tap._dest_context_by_id and not tap._destination_states)
+    _until_sync(lambda: not open_streams)
+    grok.close()

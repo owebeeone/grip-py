@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import weakref
 import inspect
 import random
 import time
@@ -81,7 +82,8 @@ class AsyncStreamMultiTap(BaseTap):
     _on_error: Callable[[BaseException, str], None] | None
 
     _destination_states: dict[str, _DestinationState]
-    _dest_context_by_id: dict[str, GripContext]
+    # Weak: a tap must not keep a destination context alive (GRIP-10).
+    _dest_context_by_id: dict[str, weakref.ref[GripContext]]
     _streams_by_key: dict[str, _StreamState]
 
     def __init__(
@@ -146,6 +148,13 @@ class AsyncStreamMultiTap(BaseTap):
         self._destination_states.clear()
         self._dest_context_by_id.clear()
 
+    def _dest_context(self, destination_id: str) -> GripContext | None:
+        ref = self._dest_context_by_id.get(destination_id)
+        return ref() if ref is not None else None
+
+    def _release_collected_destination(self, destination_id: str) -> None:
+        self._remove_destination(destination_id)
+
     def produce(self, *, dest_context: GripContext | None = None) -> None:
         self._run_on_engine_loop(self._produce_on_loop, dest_context)
 
@@ -176,7 +185,7 @@ class AsyncStreamMultiTap(BaseTap):
         params = self._get_stream_params(ctx)
         request_key = self._request_key_of(params)
         state = self._destination_states.setdefault(destination_id, _DestinationState())
-        self._dest_context_by_id[destination_id] = ctx
+        self._dest_context_by_id[destination_id] = weakref.ref(ctx)
 
         if request_key is None:
             self._remove_destination(destination_id)
@@ -231,7 +240,7 @@ class AsyncStreamMultiTap(BaseTap):
             if not stream.cancel_event.is_set():
                 self._on_error and self._on_error(exc, stream.request_key)
                 for destination_id in tuple(stream.destination_ids):
-                    destination = self._dest_context_by_id.get(destination_id)
+                    destination = self._dest_context(destination_id)
                     if destination is not None:
                         self._publish_reset(stream.params, destination)
                 should_retry = self._should_retry(exc)
@@ -253,7 +262,7 @@ class AsyncStreamMultiTap(BaseTap):
         destination_id: str,
         event: Any,
     ) -> None:
-        destination = self._dest_context_by_id.get(destination_id)
+        destination = self._dest_context(destination_id)
         if destination is None:
             self._detach_destination_from_stream(destination_id, stream.request_key)
             return
