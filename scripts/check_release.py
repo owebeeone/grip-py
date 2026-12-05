@@ -15,8 +15,9 @@ import tempfile
 import tomllib
 
 BUILD_PYTHON = "3.12"
-PYTHONS = ('3.12', '3.13', '3.14')
-TEST_REQUIREMENTS = ['pytest>=7']
+PYTHONS = ('3.12', '3.13', '3.14', '3.15')
+# PySide6 runs the Qt graph viewer test (offscreen) instead of skipping it.
+TEST_REQUIREMENTS = ['pytest>=7', 'PySide6>=6.6,<7']
 SMOKE = r"""
 from importlib.resources import files
 from grip_core import Grok, GripRegistry, create_atom_value_tap
