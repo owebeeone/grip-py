@@ -1,8 +1,8 @@
 import time
 
-from grip_py.core.atom_tap import create_atom_value_tap
-from grip_py.core.grok import Grok
-from grip_py.core.grip import GripRegistry
+from grip_core.core.atom_tap import create_atom_value_tap
+from grip_core.core.grok import Grok
+from grip_core.core.grip import GripRegistry
 
 
 def _wait_until(predicate, timeout: float = 1.0) -> None:

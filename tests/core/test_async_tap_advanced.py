@@ -3,39 +3,43 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from grip_py.core.async_tap import AsyncTapParams, RetryConfig, create_async_tap
-from grip_py.core.atom_tap import create_atom_value_tap
-from grip_py.core.drip import Drip
-from grip_py.core.grok import Grok
-from grip_py.core.grip import Grip, GripRegistry
+from grip_core.core.async_tap import AsyncTapParams, RetryConfig, create_async_tap
+from grip_core.core.atom_tap import create_atom_value_tap
+from grip_core.core.drip import Drip
+from grip_core.core.grok import Grok
+from grip_core.core.grip import Grip, GripRegistry
 
 
 async def _wait_for_value(drip: Drip[Any], expected: Any, timeout: float = 1.0) -> None:
     done = asyncio.Event()
+    # Drip callbacks may run on Grip's async thread; wake this loop safely.
+    loop = asyncio.get_running_loop()
 
     def on_value(value: Any) -> None:
         if value == expected:
-            done.set()
+            loop.call_soon_threadsafe(done.set)
 
     drip.subscribe_priority(on_value)
     if drip.get() == expected:
-        done.set()
+        loop.call_soon_threadsafe(done.set)
     await asyncio.wait_for(done.wait(), timeout=timeout)
 
 
 async def _wait_for_state_type(state_drip: Drip[Any], expected_type: str, timeout: float = 1.0) -> None:
     done = asyncio.Event()
+    # Drip callbacks may run on Grip's async thread; wake this loop safely.
+    loop = asyncio.get_running_loop()
 
     def on_state(value: Any) -> None:
         state = getattr(value, "state", None)
         if state is not None and getattr(state, "type", None) == expected_type:
-            done.set()
+            loop.call_soon_threadsafe(done.set)
 
     state_drip.subscribe_priority(on_state)
     current = state_drip.get()
     current_state = getattr(current, "state", None)
     if current_state is not None and getattr(current_state, "type", None) == expected_type:
-        done.set()
+        loop.call_soon_threadsafe(done.set)
     await asyncio.wait_for(done.wait(), timeout=timeout)
 
 

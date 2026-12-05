@@ -4,15 +4,15 @@ import asyncio
 import time
 from typing import Any
 
-from grip_py.core.atom_tap import create_atom_value_tap
-from grip_py.core.async_stream_tap import (
+from grip_core.core.atom_tap import create_atom_value_tap
+from grip_core.core.async_stream_tap import (
     AsyncStreamRetryConfig,
     AsyncStreamTapParams,
     create_async_stream_multi_tap,
 )
-from grip_py.core.drip import Drip
-from grip_py.core.grok import Grok
-from grip_py.core.grip import Grip, GripRegistry
+from grip_core.core.drip import Drip
+from grip_core.core.grok import Grok
+from grip_core.core.grip import Grip, GripRegistry
 
 
 class StreamController:
@@ -41,10 +41,12 @@ async def _wait_for_value(drip: Drip[Any], expected: Any, timeout: float = 1.0) 
     if drip.get() == expected:
         return
     done = asyncio.Event()
+    # Drip callbacks may run on Grip's async thread; wake this loop safely.
+    loop = asyncio.get_running_loop()
 
     def on_value(value: Any) -> None:
         if value == expected:
-            done.set()
+            loop.call_soon_threadsafe(done.set)
 
     unsubscribe = drip.subscribe_priority(on_value)
     try:
@@ -167,7 +169,8 @@ def test_async_stream_tap_switches_stream_when_destination_params_change() -> No
         await asyncio.sleep(0)
         streams["b"].push("two")
         await _wait_for_value(drip, "b:two")
-        assert streams["a"].cancelled
+        # The old stream task finishes cancelling on a later loop turn.
+        await _wait_until(lambda: streams["a"].cancelled)
 
     asyncio.run(scenario())
 

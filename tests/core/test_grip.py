@@ -1,4 +1,4 @@
-from grip_py import Grip, GripRegistry
+from grip_core import Grip, GripRegistry
 
 
 def test_grip_fields_set():

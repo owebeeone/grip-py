@@ -3,11 +3,11 @@
 from pathlib import Path
 import json
 
-from grip_py import GripRegistry, Grok, create_atom_value_tap
+from grip_core import GripRegistry, Grok, create_atom_value_tap
 
 
 def test_snapshot_tracks_stable_relationships_and_changed_values(tmp_path: Path):
-    from grip_py.debug import GraphModel
+    from grip_core.debug import GraphModel
 
     registry = GripRegistry()
     description = registry.add("Description", "")

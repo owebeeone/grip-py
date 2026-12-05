@@ -1,4 +1,4 @@
-from grip_py import Drip, use_grip
+from grip_core import Drip, use_grip
 
 
 class _FakeGrok:

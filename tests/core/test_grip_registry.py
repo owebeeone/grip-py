@@ -1,6 +1,6 @@
 import pytest
 
-from grip_py import DuplicateGrip, GripRegistry
+from grip_core import DuplicateGrip, GripRegistry
 
 
 def test_add_infers_type_from_default():

@@ -1,11 +1,11 @@
 import asyncio
 from typing import Any
 
-from grip_py.core.atom_tap import create_atom_value_tap
-from grip_py.core.async_tap import AsyncTapParams, create_async_tap
-from grip_py.core.drip import Drip
-from grip_py.core.grok import Grok
-from grip_py.core.grip import Grip, GripRegistry
+from grip_core.core.atom_tap import create_atom_value_tap
+from grip_core.core.async_tap import AsyncTapParams, create_async_tap
+from grip_core.core.drip import Drip
+from grip_core.core.grok import Grok
+from grip_core.core.grip import Grip, GripRegistry
 
 
 async def _wait_for_value(
@@ -14,10 +14,12 @@ async def _wait_for_value(
     timeout: float = 1.0,
 ) -> None:
     done = asyncio.Event()
+    # Drip callbacks may run on Grip's async thread; wake this loop safely.
+    loop = asyncio.get_running_loop()
 
     def on_value(value: Any) -> None:
         if value == expected:
-            done.set()
+            loop.call_soon_threadsafe(done.set)
 
     drip.subscribe_priority(on_value)
     await asyncio.wait_for(done.wait(), timeout=timeout)
@@ -41,9 +43,13 @@ def test_async_tap_fetch_and_publish() -> None:
 
         done = asyncio.Event()
 
+        # Drip callbacks may run on Grip's async thread; wake this loop safely.
+
+        loop = asyncio.get_running_loop()
+
         def on_value(v: int | None) -> None:
             if v == 123:
-                done.set()
+                loop.call_soon_threadsafe(done.set)
 
         drip.subscribe_priority(on_value)
         await asyncio.wait_for(done.wait(), timeout=1.0)

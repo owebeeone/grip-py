@@ -5,7 +5,7 @@ requires = [
 build-backend = "hatchling.build"
 
 [project]
-name = "grip-py"
+name = "grip-core-py"
 version = "0.1.0"
 authors = [
     { name = "Gianni Mariani", email = "gianni@mariani.ws" },
@@ -38,6 +38,6 @@ dependencies = [
 
 [tool.hatch.build.targets.wheel]
 packages = [
-    "src/grip_py",
+    "src/grip_core",
 ]
 

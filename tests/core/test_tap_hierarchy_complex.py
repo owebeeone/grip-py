@@ -1,7 +1,7 @@
-from grip_py.core.atom_tap import create_multi_atom_value_tap
-from grip_py.core.grok import Grok
-from grip_py.core.grip import Grip, GripRegistry
-from grip_py.core.query_evaluator import EvaluationDelta, TapAttribution
+from grip_core.core.atom_tap import create_multi_atom_value_tap
+from grip_core.core.grok import Grok
+from grip_core.core.grip import Grip, GripRegistry
+from grip_core.core.query_evaluator import EvaluationDelta, TapAttribution
 
 
 def _register(context, values):

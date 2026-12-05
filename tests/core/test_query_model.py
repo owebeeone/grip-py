@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from grip_py.core.grip import GripRegistry
-from grip_py.core.query import Query, with_any_of, with_one_of
+from grip_core.core.grip import GripRegistry
+from grip_core.core.query import Query, with_any_of, with_one_of
 
 
 def test_query_match_score_uses_value_to_score_maps() -> None:

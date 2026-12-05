@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from grip_py.core.atom_tap import create_atom_value_tap
-from grip_py.core.function_tap import create_function_tap
-from grip_py.core.grok import Grok
-from grip_py.core.grip import Grip, GripRegistry
+from grip_core.core.atom_tap import create_atom_value_tap
+from grip_core.core.function_tap import create_function_tap
+from grip_core.core.grok import Grok
+from grip_core.core.grip import Grip, GripRegistry
 
 
 def test_function_tap_handle_publishes_and_updates_state() -> None:

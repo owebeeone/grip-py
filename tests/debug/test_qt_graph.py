@@ -8,12 +8,12 @@ import sys
 
 import pytest
 
-from grip_py import GripRegistry, Grok, create_atom_value_tap
+from grip_core import GripRegistry, Grok, create_atom_value_tap
 
 
 def test_core_and_graph_model_import_without_qt() -> None:
     code = (
-        "import sys; import grip_py; from grip_py.debug import GraphModel; "
+        "import sys; import grip_core; from grip_core.debug import GraphModel; "
         "assert 'PySide6' not in sys.modules"
     )
     result = subprocess.run([sys.executable, "-c", code], env=os.environ.copy(),
@@ -28,7 +28,7 @@ def test_standalone_view_refreshes_and_exports_current_frame(
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QFileDialog, QTreeWidgetItemIterator
-    from grip_py.debug.qt import GripGraphView
+    from grip_core.debug.qt import GripGraphView
 
     app = QApplication.instance() or QApplication([])
     registry = GripRegistry()

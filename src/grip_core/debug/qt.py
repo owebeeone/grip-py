@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from grip_py import Grok
+from grip_core import Grok
 
 from .snapshot import GraphFrame, GraphModel, GraphRow
 

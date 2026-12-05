@@ -1,4 +1,4 @@
-name: Publish grip-py to PyPI
+name: Publish grip-core-py to PyPI
 
 on:
   release:
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: grip-py-pypi
+  group: grip-core-py-pypi
   cancel-in-progress: false
 
 jobs:
@@ -21,6 +21,8 @@ jobs:
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name }}
       PYTHONDONTWRITEBYTECODE: "1"
+      # uv-managed interpreters include Tk; runner-provided ones may not.
+      UV_PYTHON_PREFERENCE: only-managed
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -42,14 +44,14 @@ jobs:
           from packaging.version import Version
 
           project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
-          if project["name"] != "grip-py":
-              raise SystemExit("Expected the grip-py distribution")
+          if project["name"] != "grip-core-py":
+              raise SystemExit("Expected the grip-core-py distribution")
           version = project["version"]
           tag = os.environ["RELEASE_TAG"]
           # Tags use SemVer spelling (v1.2.3-rc.1); metadata uses PEP 440 (1.2.3rc1).
           if tag and Version(tag.removeprefix("v")) != Version(version):
               raise SystemExit(f"Release tag {tag!r} does not match v{version}")
-          print(f"Verifying grip-py {version}")
+          print(f"Verifying grip-core-py {version}")
           PY
 
       - name: Install uv and display libraries for Qt and Tk tests
@@ -71,7 +73,7 @@ jobs:
       - name: Retain the verified distributions
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: grip-py-distributions
+          name: grip-core-py-distributions
           path: dist/*
           if-no-files-found: error
 
@@ -87,11 +89,11 @@ jobs:
     # This workflow uploads artifacts; it does not create tags or GitHub releases.
     environment:
       name: pypi
-      url: https://pypi.org/project/grip-py/
+      url: https://pypi.org/project/grip-core-py/
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: grip-py-distributions
+          name: grip-core-py-distributions
           path: dist
 
       - name: Publish using PyPI trusted publishing

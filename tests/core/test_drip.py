@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from grip_py import Drip
+from grip_core import Drip
 
 
 def test_drip_lazy_bind_without_running_loop():

@@ -6,7 +6,7 @@ import json
 from math import isfinite
 from pathlib import Path
 
-from grip_py import GraphDump, GraphDumpOptions, GripGraphDumper, Grok
+from grip_core import GraphDump, GraphDumpOptions, GripGraphDumper, Grok
 
 
 @dataclass(frozen=True, slots=True)

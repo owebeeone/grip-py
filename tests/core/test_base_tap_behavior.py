@@ -4,10 +4,10 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from grip_py.core.atom_tap import create_atom_value_tap
-from grip_py.core.base_tap import BaseTap
-from grip_py.core.grok import Grok
-from grip_py.core.grip import Grip, GripRegistry
+from grip_core.core.atom_tap import create_atom_value_tap
+from grip_core.core.base_tap import BaseTap
+from grip_core.core.grok import Grok
+from grip_core.core.grip import Grip, GripRegistry
 
 
 @dataclass

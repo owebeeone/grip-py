@@ -4,10 +4,10 @@ import asyncio
 import time
 from typing import Any
 
-from grip_py.core.async_tap import AsyncTapParams, create_async_tap
-from grip_py.core.atom_tap import create_atom_value_tap
-from grip_py.core.grok import Grok
-from grip_py.core.grip import Grip, GripRegistry
+from grip_core.core.async_tap import AsyncTapParams, create_async_tap
+from grip_core.core.atom_tap import create_atom_value_tap
+from grip_core.core.grok import Grok
+from grip_core.core.grip import Grip, GripRegistry
 
 
 def test_async_tap_throughput_smoke_0p1s() -> None:

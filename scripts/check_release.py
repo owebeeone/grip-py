@@ -18,7 +18,7 @@ BUILD_PYTHON = "3.12"
 PYTHONS = ('3.12', '3.13', '3.14')
 TEST_REQUIREMENTS = ['pytest>=7']
 SMOKE = r"""
-from grip_py import Grok, GripRegistry, create_atom_value_tap
+from grip_core import Grok, GripRegistry, create_atom_value_tap
 registry = GripRegistry()
 count = registry.add("Count", 1)
 grok = Grok(registry)

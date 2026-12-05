@@ -3,12 +3,12 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
-from grip_py.core.atom_tap import create_atom_value_tap, create_multi_atom_value_tap
-from grip_py.core.grok import Grok
-from grip_py.core.grip import Grip, GripRegistry
-from grip_py.core.matcher import TapMatcher
-from grip_py.core.query import with_one_of
-from grip_py.core.query_evaluator import QueryBinding
+from grip_core.core.atom_tap import create_atom_value_tap, create_multi_atom_value_tap
+from grip_core.core.grok import Grok
+from grip_core.core.grip import Grip, GripRegistry
+from grip_core.core.matcher import TapMatcher
+from grip_core.core.query import with_one_of
+from grip_core.core.query_evaluator import QueryBinding
 
 
 @dataclass(eq=False)

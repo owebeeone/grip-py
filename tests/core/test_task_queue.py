@@ -1,6 +1,6 @@
 import asyncio
 
-from grip_py.core.task_queue import TaskHandleHolder, TaskQueue
+from grip_core.core.task_queue import TaskHandleHolder, TaskQueue
 
 
 def test_task_queue_priority_ordering():

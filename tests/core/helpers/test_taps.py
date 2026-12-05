@@ -3,8 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from grip_py.core.base_tap import BaseTap
-from grip_py.core.grip import Grip
+from grip_core.core.base_tap import BaseTap
+from grip_core.core.grip import Grip
 
 
 @dataclass

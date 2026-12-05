@@ -1,5 +1,5 @@
-from grip_py.core.grok import Grok
-from grip_py.core.grip import GripRegistry
+from grip_core.core.grok import Grok
+from grip_core.core.grip import GripRegistry
 
 from .helpers.test_taps import DestinationContextTap
 

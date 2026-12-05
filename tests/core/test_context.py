@@ -1,10 +1,10 @@
 import pytest
 
-from grip_py.core.atom_tap import create_atom_value_tap, create_multi_atom_value_tap
-from grip_py.core.grok import Grok
-from grip_py.core.grip import GripRegistry
-from grip_py.core.query import with_one_of
-from grip_py.core.query_evaluator import QueryBinding
+from grip_core.core.atom_tap import create_atom_value_tap, create_multi_atom_value_tap
+from grip_core.core.grok import Grok
+from grip_core.core.grip import GripRegistry
+from grip_core.core.query import with_one_of
+from grip_core.core.query_evaluator import QueryBinding
 
 
 def test_context_create_child_and_parent_priority():

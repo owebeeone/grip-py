@@ -1,4 +1,4 @@
-"""grip-py package."""
+"""grip-core-py: the GRIP reactive state graph for Python (import as ``grip_core``)."""
 
 from .core import (
     AsyncRequestState,

@@ -6,8 +6,8 @@ GitHub:
 - `git@github.com:owebeeone/grip-py.git`
 
 Package details:
-- PyPI project name: `grip-py`
-- Python import package: `grip_py`
+- PyPI project name: `grip-core-py` (the shorter `grip-py` is unavailable on PyPI)
+- Python import package: `grip_core`
 - Build backend: `hatchling`
 
 ## Grip Identity
@@ -21,7 +21,7 @@ Grips use canonical scoped keys:
 Examples:
 
 ```python
-from grip_py import GripRegistry
+from grip_core import GripRegistry
 
 registry = GripRegistry()
 
@@ -82,7 +82,7 @@ Use `create_async_stream_multi_tap` for long-lived subscriptions (websockets,
 tick feeds). Use `create_async_tap` for one-shot fetch/response flows.
 
 ```python
-from grip_py.core import create_async_stream_multi_tap, AsyncStreamRetryConfig
+from grip_core.core import create_async_stream_multi_tap, AsyncStreamRetryConfig
 
 tap = create_async_stream_multi_tap(
     provides=[PRICE, STATUS],
@@ -106,18 +106,18 @@ python -m build
 
 ## Inspect a live Grip graph
 
-Install the optional Qt viewer with `pip install 'grip-py[debug]'`. Importing
-`grip_py` or `grip_py.debug` requires no Qt installation. To capture or export
+Install the optional Qt viewer with `pip install 'grip-core-py[debug]'`. Importing
+`grip_core` or `grip_core.debug` requires no Qt installation. To capture or export
 a snapshot without a desktop, use `GraphModel(grok).refresh()` from
-`grip_py.debug`, then call the frame's `write_json(path)` method.
+`grip_core.debug`, then call the frame's `write_json(path)` method.
 
 To open the viewer in its own window, try this sample runtime:
 
 ```python
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
-from grip_py import GripRegistry, Grok, create_atom_value_tap
-from grip_py.debug.qt import GripGraphView
+from grip_core import GripRegistry, Grok, create_atom_value_tap
+from grip_core.debug.qt import GripGraphView
 
 app = QApplication([])
 registry = GripRegistry()

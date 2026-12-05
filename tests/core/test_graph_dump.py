@@ -3,10 +3,10 @@ from __future__ import annotations
 import gc
 import weakref
 
-from grip_py.core.atom_tap import create_atom_value_tap
-from grip_py.core.graph_dump import GraphDumpKeyRegistry, GraphDumpOptions, GripGraphDumper
-from grip_py.core.grok import Grok
-from grip_py.core.grip import GripRegistry
+from grip_core.core.atom_tap import create_atom_value_tap
+from grip_core.core.graph_dump import GraphDumpKeyRegistry, GraphDumpOptions, GripGraphDumper
+from grip_core.core.grok import Grok
+from grip_core.core.grip import GripRegistry
 
 
 def test_graph_dump_includes_contexts_taps_and_drips() -> None:

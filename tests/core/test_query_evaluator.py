@@ -3,9 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from grip_py.core.grip import Grip, GripRegistry
-from grip_py.core.query import Query, with_one_of
-from grip_py.core.query_evaluator import (
+from grip_core.core.grip import Grip, GripRegistry
+from grip_core.core.query import Query, with_one_of
+from grip_core.core.query_evaluator import (
     EvaluationDelta,
     MatchedTap,
     QueryBinding,

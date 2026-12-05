@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 
-from grip_py.core.async_state_helpers import (
+from grip_core.core.async_state_helpers import (
     get_data_retrieved_at,
     get_error,
     get_error_failed_at,
@@ -18,7 +18,7 @@ from grip_py.core.async_state_helpers import (
     is_refreshing_with_data,
     is_stale,
 )
-from grip_py.core.async_tap import RequestState
+from grip_core.core.async_tap import RequestState
 
 
 def test_async_state_helpers_cover_all_primary_states() -> None:

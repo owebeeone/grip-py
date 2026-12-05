@@ -1,6 +1,6 @@
 import asyncio
 
-from grip_py import Drip, watch_drip
+from grip_core import Drip, watch_drip
 
 
 def test_watch_drip_emit_initial_and_updates():
