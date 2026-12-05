@@ -458,13 +458,19 @@ class GrokGraph:
     _grok: Grok
     _nodes: dict[str, GripContextNode]
     _weak_nodes: dict[str, weakref.ReferenceType[GripContextNode]]
+    _collected: list[weakref.ReferenceType[GripContextNode]]
 
     def __init__(self, grok: Grok):
         self._grok = grok
         self._nodes: dict[str, GripContextNode] = {}
         self._weak_nodes: dict[str, weakref.ReferenceType[GripContextNode]] = {}
+        # Nodes whose context was collected. A context finalizer only appends here
+        # (it may run on any thread, at any allocation); the graph is changed later,
+        # at a known point, by reap_collected().
+        self._collected: list[weakref.ReferenceType[GripContextNode]] = []
 
     def ensure_node(self, ctx: GripContext) -> GripContextNode:
+        self.reap_collected()
         prior = self._nodes.get(ctx.id)
         if prior is not None:
             existing = prior.get_context()
@@ -478,8 +484,23 @@ class GrokGraph:
         node = GripContextNode(self._grok, ctx)
         self._nodes[ctx.id] = node
         self._weak_nodes[ctx.id] = weakref.ref(node)
+        finalizer = weakref.finalize(ctx, self._collected.append, weakref.ref(node))
+        finalizer.atexit = False
         node.touch()
         return node
+
+    def reap_collected(self) -> None:
+        """Remove the nodes of contexts that have been garbage collected."""
+        while self._collected:
+            node = self._collected.pop()()
+            if node is None or node.get_context() is not None:
+                continue
+            if self._nodes.get(node.id) is not node:
+                # Already replaced by a live context with the same id.
+                continue
+            self.clear_context_node(node)
+            if self._nodes.get(node.id) is node:
+                self._nodes.pop(node.id)
 
     def get_node(self, ctx: GripContext) -> GripContextNode | None:
         node = self._nodes.get(ctx.id)
@@ -550,6 +571,7 @@ class GrokGraph:
         return all_nodes, missing_nodes, nodes_not_reaped
 
     def gc_sweep(self) -> None:
+        self.reap_collected()
         nodes_to_delete: list[GripContextNode] = []
         for node in self._nodes.values():
             context_gone = node.get_context() is None

@@ -84,10 +84,10 @@ class SimpleResolver:
         context.get_grip_consumer_context()._get_context_node().remove_consumer_for_grip(grip)
 
     def add_parent(self, child_context: GripContext, parent_context: GripContext) -> None:
-        self._recompute_all()
+        self._reevaluate_descendants(child_context)
 
     def unlink_parent(self, child_context: GripContext, parent_context: GripContext) -> None:
-        self._recompute_all()
+        self._reevaluate_descendants(child_context)
 
     def apply_producer_delta(self, context: GripContext, delta: dict[str, Any] | EvaluationDelta) -> None:
         """Apply matcher-style attribution deltas with per-grip ownership updates."""
@@ -144,6 +144,23 @@ class SimpleResolver:
 
         for grip in affected_grips:
             self._recompute_grip(grip)
+
+    def _reevaluate_descendants(self, context: GripContext) -> None:
+        """Re-resolve consumers of ``context`` and its descendants.
+
+        A parent edge change can only alter provider resolution below the child.
+        """
+        start = context._get_context_node()
+        seen: set[GripContextNode] = set()
+        todo: list[GripContextNode] = [start]
+        while todo:
+            node = todo.pop()
+            if node in seen:
+                continue
+            seen.add(node)
+            for grip in tuple(node.get_consumers().keys()):
+                self._link_consumer(node, grip)
+            todo.extend(node.get_children_nodes())
 
     def _recompute_all(self) -> None:
         nodes = self._grok.get_graph().values()

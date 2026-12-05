@@ -50,8 +50,13 @@ def test_function_tap_releases_destination_params_after_last_unsubscribe() -> No
 
     child_ref = weakref.ref(child)
     del child, unsubscribe
-    gc.collect()
-    assert child_ref() is None
+
+    # Cancelled param-subscription tasks finish on the loop thread shortly after.
+    def collected() -> bool:
+        gc.collect()
+        return child_ref() is None
+
+    _wait_until(collected)
 
 
 def test_disconnect_of_one_grip_keeps_destination_params_for_the_other() -> None:
