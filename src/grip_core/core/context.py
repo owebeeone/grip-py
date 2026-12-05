@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import random
+import itertools
 import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -28,6 +28,9 @@ class ParentContext:
 
 GripContextLike = GripContextLikeProto
 
+# Auto ids come from a process-wide counter so two live contexts never share one.
+_AUTO_CONTEXT_IDS = itertools.count(1)
+
 
 @dataclass(init=False, eq=False)
 class GripContext:
@@ -44,7 +47,7 @@ class GripContext:
 
     def __init__(self, engine: Grok, context_id: str | None = None):
         self._grok = engine
-        self.id = context_id or f"ctx_{random.randint(1, 2_000_000_000):x}"
+        self.id = context_id or f"ctx_{next(_AUTO_CONTEXT_IDS):x}"
         self._graph_ownership = ContextOwnership()
         self._matching_owner = None
         self._context_node = engine.ensure_node(self)

@@ -471,11 +471,9 @@ class GrokGraph:
             if existing is ctx:
                 prior.touch()
                 return prior
-            if existing is None:
-                self.clear_context_node(prior)
-            else:
-                for edge in tuple(prior.parents):
-                    prior.remove_parent(edge.node)
+            if existing is not None:
+                raise ValueError(f"Context id {ctx.id!r} is already used by a live context")
+            self.clear_context_node(prior)
 
         node = GripContextNode(self._grok, ctx)
         self._nodes[ctx.id] = node
