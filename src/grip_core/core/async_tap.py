@@ -322,7 +322,10 @@ class AsyncTap(BaseTap):
             else:
                 values = await fetch_coro
         except asyncio.CancelledError:
-            values = {}
+            # An aborted fetch is neither a success nor an error: leave the
+            # destinations' state alone and let whoever cancelled it decide.
+            self._forget_inflight_task(key)
+            raise
         except Exception as exc:  # pragma: no cover - covered in retry tests
             error = exc
             values = {}
@@ -388,9 +391,12 @@ class AsyncTap(BaseTap):
                 self._schedule_retry_for_key(key, error)
             return values
         finally:
-            current = asyncio.current_task()
-            if self._inflight_by_key.get(key) is current:
-                self._inflight_by_key.pop(key, None)
+            self._forget_inflight_task(key)
+
+    def _forget_inflight_task(self, key: str) -> None:
+        current = asyncio.current_task()
+        if self._inflight_by_key.get(key) is current:
+            self._inflight_by_key.pop(key, None)
 
     def _build_request_key(self, request_params: AsyncTapParams) -> str:
         if not self.destination_param_grips and not self.home_param_grips:
@@ -579,7 +585,9 @@ class AsyncTap(BaseTap):
         key = self._dest_key_by_id.get(destination_id)
         if key is None:
             return
-        task = self._inflight_by_key.get(key)
+        # Drop the task as well as cancelling it: a cancelled task stays
+        # not-done until it next runs, and must not be joined by a new request.
+        task = self._inflight_by_key.pop(key, None)
         if task is not None and not task.done():
             task.cancel()
 
