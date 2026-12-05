@@ -199,6 +199,10 @@ class ContextOwnership:
     producer_stacks: dict[Grip[Any], list[ProducerRecord]] = field(default_factory=dict)
     producer_by_tap: dict[object, ProducerRecord] = field(default_factory=dict)
     consumers: dict[Grip[Any], Drip[Any]] = field(default_factory=dict)
+    # Drips dropped at zero subscribers; revived if something still holds them.
+    deleted_consumers: dict[Grip[Any], weakref.ReferenceType[Drip[Any]]] = field(
+        default_factory=dict
+    )
 
 
 @dataclass(init=False, eq=False)
@@ -301,6 +305,11 @@ class GripContextNode:
         ctx = self.get_context()
         return ctx._graph_ownership.consumers if ctx is not None else {}
 
+    @property
+    def deleted_consumers(self) -> dict[Grip[Any], weakref.ReferenceType[Drip[Any]]]:
+        ctx = self.get_context()
+        return ctx._graph_ownership.deleted_consumers if ctx is not None else {}
+
     def get_producers(self) -> dict[Grip[Any], ProducerRecord]:
         return self.producers
 
@@ -389,11 +398,24 @@ class GripContextNode:
         if live is not None:
             return live
 
+        # A drip dropped at zero subscribers may still be held by a caller; revive it
+        # so that holder keeps receiving values. Its lifecycle hooks are still installed.
+        deleted_ref = self.deleted_consumers.pop(grip, None)
+        old = deleted_ref() if deleted_ref is not None else None
+        if old is not None:
+            if not old.has_subscribers():
+                old.next(grip.default)
+            self.consumers[grip] = old
+            self.touch()
+            return old
+
         drip = Drip(initial=grip.default, loop=self.grok.get_async_loop())
         self.record_consumer(grip, drip)
 
         def on_zero() -> None:
-            self.remove_consumer_for_grip(grip)
+            # A late cleanup from an earlier round must not remove a revived drip.
+            if self.consumers.get(grip) is drip:
+                self.remove_consumer_for_grip(grip)
 
         drip.add_on_zero_subscribers(on_zero)
         return drip
@@ -419,7 +441,9 @@ class GripContextNode:
             producer.remove_destination_grip_for_context(dest, grip)
 
     def remove_consumer_for_grip(self, grip: Grip[Any]) -> None:
-        self.consumers.pop(grip, None)
+        drip = self.consumers.pop(grip, None)
+        if drip is not None:
+            self.deleted_consumers[grip] = weakref.ref(drip)
         self.unregister_source(grip)
         self.resolved_providers.pop(grip, None)
 

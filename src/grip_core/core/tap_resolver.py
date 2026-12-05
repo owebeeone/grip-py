@@ -75,6 +75,9 @@ class SimpleResolver:
 
     def add_consumer(self, context: GripContext, grip: Grip[Any]) -> None:
         consumer = context.get_grip_consumer_context()._get_context_node()
+        # Record the consumer first: a retained drip re-subscribed after its
+        # zero-subscriber cleanup is revived here before it is linked.
+        consumer.get_or_create_consumer(grip)
         self._link_consumer(consumer, grip)
 
     def remove_consumer(self, context: GripContext, grip: Grip[Any]) -> None:

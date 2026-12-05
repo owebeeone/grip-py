@@ -166,7 +166,8 @@ def test_async_tap_cleanup_delay_reuses_inflight_after_detach_and_reattach() -> 
         d2 = grok.query(out, ctx)
         await _wait_for_value(d2, 99)
 
-        assert d1 is not d2
+        # d1 is still held, so the re-query revives it (GRIP-4).
+        assert d1 is d2
         assert fetch_count == 1
 
     asyncio.run(scenario())
