@@ -145,6 +145,8 @@ class AsyncTap(BaseTap):
     _refresh_tasks_by_key: dict[str, asyncio.Task[None]]
     _retry_attempt_by_key: dict[str, int]
     _state_by_dest_id: dict[str, _DestinationState]
+    _dest_grips_by_id: dict[str, frozenset[Grip[Any]]]
+    _last_values_by_key: dict[str, dict[Grip[Any], Any]]
 
     def __init__(
         self,
@@ -199,6 +201,8 @@ class AsyncTap(BaseTap):
         self._refresh_tasks_by_key = {}
         self._retry_attempt_by_key = {}
         self._state_by_dest_id = {}
+        self._dest_grips_by_id = {}
+        self._last_values_by_key = {}
 
     def on_disconnect(self, dest_context: GripContext, grip: Grip[Any]) -> None:
         super().on_disconnect(dest_context, grip)
@@ -232,6 +236,8 @@ class AsyncTap(BaseTap):
         self._dest_context_by_id.clear()
         self._key_dest_ids.clear()
         self._state_by_dest_id.clear()
+        self._dest_grips_by_id.clear()
+        self._last_values_by_key.clear()
 
         for cleanup_task in tuple(self._cleanup_tasks.values()):
             if not cleanup_task.done():
@@ -241,6 +247,8 @@ class AsyncTap(BaseTap):
 
     def produce(self, *, dest_context: GripContext | None = None) -> None:
         if dest_context is not None:
+            if self._publish_to_added_grips(dest_context):
+                return
             self._produce_for_destination(dest_context)
             return
 
@@ -250,6 +258,51 @@ class AsyncTap(BaseTap):
             ctx = node.get_context()
             if ctx is not None:
                 self._produce_for_destination(ctx)
+
+    def _destination_grips(self, ctx: GripContext) -> frozenset[Grip[Any]]:
+        if self._producer is None:
+            return frozenset()
+        destination = self._producer.get_destinations().get(ctx._get_context_node())
+        if destination is None:
+            return frozenset()
+        return frozenset(destination.get_grips())
+
+    def _publish_to_added_grips(self, ctx: GripContext) -> bool:
+        """Serve grips newly added to a known destination without a new request.
+
+        The graph calls ``produce(dest_context=...)`` when a consumer queries a
+        further grip of this tap from a context that is already a destination.
+        If that destination already has a request in flight or settled for its
+        current key, the new grips get the current state, controller and last
+        result; the request is not restarted. Returns ``False`` when this is
+        not such a call and normal production should run.
+        """
+        destination_id = ctx.id
+        grips = self._destination_grips(ctx)
+        seen = self._dest_grips_by_id.get(destination_id)
+        self._dest_grips_by_id[destination_id] = grips
+        if seen is None:
+            return False
+        added = grips - seen
+        if not added:
+            return False
+        state = self._state_by_dest_id.get(destination_id)
+        if state is None or state.current_state.type == "idle":
+            return False
+        key = self._dest_key_by_id.get(destination_id)
+        if key is None or key != self._build_request_key(self._get_request_params(ctx)):
+            return False
+
+        if self._controller_grip in added:
+            self._publish_controller(destination_id)
+        if self._state_grip in added:
+            self._publish_state(destination_id)
+        if self._has_data_state(state.current_state):
+            last_values = self._last_values_by_key.get(key, {})
+            values = {grip: value for grip, value in last_values.items() if grip in added}
+            if values:
+                self.publish(values, dest_context=ctx)
+        return True
 
     def _produce_for_destination(
         self,
@@ -268,6 +321,7 @@ class AsyncTap(BaseTap):
         key = self._build_request_key(request_params)
 
         self._dest_context_by_id[destination_id] = ctx
+        self._dest_grips_by_id.setdefault(destination_id, self._destination_grips(ctx))
         previous_key = self._dest_key_by_id.get(destination_id)
         if previous_key != key:
             self._detach_destination_from_key(destination_id, previous_key)
@@ -340,6 +394,8 @@ class AsyncTap(BaseTap):
 
             destination_ids = tuple(self._key_dest_ids.get(key, ()))
             if error is None:
+                if values:
+                    self._last_values_by_key[key] = dict(values)
                 self._clear_retry_for_key(key)
                 self._schedule_refresh_for_key(key)
                 for destination_id in destination_ids:
@@ -474,6 +530,7 @@ class AsyncTap(BaseTap):
         key = self._dest_key_by_id.pop(destination_id, None)
         self._detach_destination_from_key(destination_id, key)
         self._state_by_dest_id.pop(destination_id, None)
+        self._dest_grips_by_id.pop(destination_id, None)
 
     def _schedule_key_cleanup(self, key: str) -> None:
         if self._cleanup_delay_ms <= 0:
@@ -507,6 +564,7 @@ class AsyncTap(BaseTap):
         if task is not None and not task.done():
             task.cancel()
         self._cache_by_key.pop(key, None)
+        self._last_values_by_key.pop(key, None)
 
         retry_task = self._retry_tasks_by_key.pop(key, None)
         if retry_task is not None and not retry_task.done():
