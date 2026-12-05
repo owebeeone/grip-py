@@ -26,7 +26,7 @@ class _AsyncLoopThread:
         self._closed = False
         self._thread = threading.Thread(
             target=self._run_loop,
-            name="grip-py-async-loop",
+            name="grip-core-async-loop",
             daemon=True,
         )
         self._thread.start()
@@ -36,7 +36,7 @@ class _AsyncLoopThread:
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
         except Exception:
-            _LOGGER.exception("grip-py shared async loop failed to start")
+            _LOGGER.exception("grip-core shared async loop failed to start")
             # Release waiters; get_loop() reports the failure.
             self._ready.set()
             return

@@ -79,7 +79,7 @@ grok.close()
 ## Threading
 
 - The engine runs one shared asyncio loop on a daemon thread named
-  `grip-py-async-loop`.
+  `grip-core-async-loop`.
 - `drip.subscribe(callback)` calls `callback` once, synchronously, with the
   current value. Every later call runs on the grip async loop thread, not on the
   thread that changed the value. Hand work to your own thread or UI event loop

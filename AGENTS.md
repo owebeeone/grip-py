@@ -9,7 +9,7 @@ This file defines repository-specific coding instructions for `grip-py`.
 - Keep type annotations complete and precise so IDE inference remains strong.
 
 ## Paths in version control
-- Do not store absolute filesystem paths in any committed file; use paths relative to this repository (the `grip-py` submodule root). If a path would cross into a parent monorepo checkout, truncate to the closest submodule root instead of embedding machine-specific prefixes.
+- Do not store absolute filesystem paths in any committed file; use paths relative to the root of this repository (`grip-py`). If a path would cross into the parent GWZ workspace or another repository, name that repository and use a path relative to its root instead of embedding machine-specific prefixes.
 
 ## Development Process (TDD)
 Use a strict red/green/refactor workflow for all behavior changes.
