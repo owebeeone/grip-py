@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
+import weakref
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -11,6 +13,8 @@ from typing import Any
 from .base_tap import BaseTap
 from .grip import Grip
 from .interfaces import GripContext
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(slots=True, frozen=True)
@@ -138,13 +142,16 @@ class AsyncTap(BaseTap):
     _inflight_by_key: dict[str, asyncio.Task[dict[Grip[Any], Any]]]
     _cache_by_key: dict[str, _CacheEntry]
     _dest_key_by_id: dict[str, str]
-    _dest_context_by_id: dict[str, GripContext]
+    # Weak: a tap must not keep a destination context alive (GRIP-10).
+    _dest_context_by_id: dict[str, weakref.ref[GripContext]]
     _key_dest_ids: dict[str, set[str]]
     _cleanup_tasks: dict[str, asyncio.Task[None]]
     _retry_tasks_by_key: dict[str, asyncio.Task[None]]
     _refresh_tasks_by_key: dict[str, asyncio.Task[None]]
     _retry_attempt_by_key: dict[str, int]
     _state_by_dest_id: dict[str, _DestinationState]
+    _dest_grips_by_id: dict[str, frozenset[Grip[Any]]]
+    _last_values_by_key: dict[str, dict[Grip[Any], Any]]
 
     def __init__(
         self,
@@ -199,18 +206,34 @@ class AsyncTap(BaseTap):
         self._refresh_tasks_by_key = {}
         self._retry_attempt_by_key = {}
         self._state_by_dest_id = {}
+        self._dest_grips_by_id = {}
+        self._last_values_by_key = {}
+
+    # Threading model: every piece of per-destination and per-key state, and
+    # every task, lives on the engine's shared loop (``Grok.get_async_loop()``).
+    # Entry points that can be called from any thread (``produce``, controller
+    # methods, disconnect/detach) run their work on that loop through
+    # ``_run_on_engine_loop``, so fetches run in one place whether the caller
+    # is synchronous, inside its own ``asyncio.run``, or on a GUI thread.
 
     def on_disconnect(self, dest_context: GripContext, grip: Grip[Any]) -> None:
         super().on_disconnect(dest_context, grip)
+        self._run_on_engine_loop(self._disconnect_on_loop, dest_context.id)
+
+    def _disconnect_on_loop(self, destination_id: str) -> None:
         if self._producer is not None:
             has_destination = any(
-                node.id == dest_context.id for node in self._producer.get_destinations()
+                node.id == destination_id for node in self._producer.get_destinations()
             )
             if has_destination:
                 return
-        self._detach_destination(dest_context.id)
+        self._detach_destination(destination_id)
 
     def on_detach(self) -> None:
+        self._run_on_engine_loop(self._detach_on_loop)
+        super().on_detach()
+
+    def _detach_on_loop(self) -> None:
         for task in tuple(self._inflight_by_key.values()):
             if not task.done():
                 task.cancel()
@@ -232,15 +255,28 @@ class AsyncTap(BaseTap):
         self._dest_context_by_id.clear()
         self._key_dest_ids.clear()
         self._state_by_dest_id.clear()
+        self._dest_grips_by_id.clear()
+        self._last_values_by_key.clear()
 
         for cleanup_task in tuple(self._cleanup_tasks.values()):
             if not cleanup_task.done():
                 cleanup_task.cancel()
         self._cleanup_tasks.clear()
-        super().on_detach()
+
+    def _dest_context(self, destination_id: str) -> GripContext | None:
+        ref = self._dest_context_by_id.get(destination_id)
+        return ref() if ref is not None else None
+
+    def _release_collected_destination(self, destination_id: str) -> None:
+        self._detach_destination(destination_id)
 
     def produce(self, *, dest_context: GripContext | None = None) -> None:
+        self._run_on_engine_loop(self._produce_on_loop, dest_context)
+
+    def _produce_on_loop(self, dest_context: GripContext | None) -> None:
         if dest_context is not None:
+            if self._publish_to_added_grips(dest_context):
+                return
             self._produce_for_destination(dest_context)
             return
 
@@ -251,23 +287,69 @@ class AsyncTap(BaseTap):
             if ctx is not None:
                 self._produce_for_destination(ctx)
 
+    def _destination_grips(self, ctx: GripContext) -> frozenset[Grip[Any]]:
+        if self._producer is None:
+            return frozenset()
+        destination = self._producer.get_destinations().get(ctx._get_context_node())
+        if destination is None:
+            return frozenset()
+        return frozenset(destination.get_grips())
+
+    def _publish_to_added_grips(self, ctx: GripContext) -> bool:
+        """Serve grips newly added to a known destination without a new request.
+
+        The graph calls ``produce(dest_context=...)`` when a consumer queries a
+        further grip of this tap from a context that is already a destination.
+        If that destination already has a request in flight or settled for its
+        current key, the new grips get the current state, controller and last
+        result; the request is not restarted. Returns ``False`` when this is
+        not such a call and normal production should run.
+        """
+        destination_id = ctx.id
+        grips = self._destination_grips(ctx)
+        seen = self._dest_grips_by_id.get(destination_id)
+        self._dest_grips_by_id[destination_id] = grips
+        if seen is None:
+            return False
+        added = grips - seen
+        if not added:
+            return False
+        state = self._state_by_dest_id.get(destination_id)
+        if state is None or state.current_state.type == "idle":
+            return False
+        key = self._dest_key_by_id.get(destination_id)
+        if key is None or key != self._build_request_key(self._get_request_params(ctx)):
+            return False
+
+        if self._controller_grip in added:
+            self._publish_controller(destination_id)
+        if self._state_grip in added:
+            self._publish_state(destination_id)
+        if self._has_data_state(state.current_state):
+            last_values = self._last_values_by_key.get(key, {})
+            values = {grip: value for grip, value in last_values.items() if grip in added}
+            if values:
+                self.publish(values, dest_context=ctx)
+        return True
+
     def _produce_for_destination(
         self,
         ctx: GripContext,
         *,
         force_refetch: bool = False,
     ) -> None:
-        loop = None
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
+        """Start or join a fetch for ``ctx``. Runs on the engine loop."""
+        if self._producer is None or self._engine is None:
+            # Not attached, or detached before this call reached the loop.
             return
+        loop = asyncio.get_running_loop()
 
         destination_id = ctx.id
         request_params = self._get_request_params(ctx)
         key = self._build_request_key(request_params)
 
-        self._dest_context_by_id[destination_id] = ctx
+        self._dest_context_by_id[destination_id] = weakref.ref(ctx)
+        self._dest_grips_by_id.setdefault(destination_id, self._destination_grips(ctx))
         previous_key = self._dest_key_by_id.get(destination_id)
         if previous_key != key:
             self._detach_destination_from_key(destination_id, previous_key)
@@ -322,10 +404,21 @@ class AsyncTap(BaseTap):
             else:
                 values = await fetch_coro
         except asyncio.CancelledError:
-            values = {}
-        except Exception as exc:  # pragma: no cover - covered in retry tests
+            # An aborted fetch is neither a success nor an error: leave the
+            # destinations' state alone and let whoever cancelled it decide.
+            self._forget_inflight_task(key)
+            raise
+        except Exception as exc:
             error = exc
             values = {}
+            # Without a state grip nobody can observe the error; log it so it
+            # does not vanish. With one, consumers see it in the request state.
+            _LOGGER.log(
+                logging.DEBUG if self._state_grip is not None else logging.ERROR,
+                "AsyncTap fetch failed for request key %r",
+                key,
+                exc_info=exc,
+            )
 
         try:
             if values and self._cache_ttl_ms > 0:
@@ -337,12 +430,14 @@ class AsyncTap(BaseTap):
 
             destination_ids = tuple(self._key_dest_ids.get(key, ()))
             if error is None:
+                if values:
+                    self._last_values_by_key[key] = dict(values)
                 self._clear_retry_for_key(key)
                 self._schedule_refresh_for_key(key)
                 for destination_id in destination_ids:
                     if self._latest_only and self._dest_key_by_id.get(destination_id) != key:
                         continue
-                    destination = self._dest_context_by_id.get(destination_id)
+                    destination = self._dest_context(destination_id)
                     if destination is not None and values:
                         self.publish(values, dest_context=destination)
                     self._set_state(
@@ -388,9 +483,12 @@ class AsyncTap(BaseTap):
                 self._schedule_retry_for_key(key, error)
             return values
         finally:
-            current = asyncio.current_task()
-            if self._inflight_by_key.get(key) is current:
-                self._inflight_by_key.pop(key, None)
+            self._forget_inflight_task(key)
+
+    def _forget_inflight_task(self, key: str) -> None:
+        current = asyncio.current_task()
+        if self._inflight_by_key.get(key) is current:
+            self._inflight_by_key.pop(key, None)
 
     def _build_request_key(self, request_params: AsyncTapParams) -> str:
         if not self.destination_param_grips and not self.home_param_grips:
@@ -468,6 +566,7 @@ class AsyncTap(BaseTap):
         key = self._dest_key_by_id.pop(destination_id, None)
         self._detach_destination_from_key(destination_id, key)
         self._state_by_dest_id.pop(destination_id, None)
+        self._dest_grips_by_id.pop(destination_id, None)
 
     def _schedule_key_cleanup(self, key: str) -> None:
         if self._cleanup_delay_ms <= 0:
@@ -501,6 +600,7 @@ class AsyncTap(BaseTap):
         if task is not None and not task.done():
             task.cancel()
         self._cache_by_key.pop(key, None)
+        self._last_values_by_key.pop(key, None)
 
         retry_task = self._retry_tasks_by_key.pop(key, None)
         if retry_task is not None and not retry_task.done():
@@ -513,28 +613,31 @@ class AsyncTap(BaseTap):
             cleanup_task.cancel()
 
     def _create_controller(self, destination_id: str) -> AsyncTapController:
+        on_loop = self._run_on_engine_loop
         return AsyncTapController(
-            _retry=lambda force_refetch=False, did=destination_id: self._controller_retry(
-                did, force_refetch
+            _retry=lambda force_refetch=False, did=destination_id: on_loop(
+                self._controller_retry, did, force_refetch
             ),
-            _refresh=lambda force_refetch=False, did=destination_id: self._controller_refresh(
-                did, force_refetch
+            _refresh=lambda force_refetch=False, did=destination_id: on_loop(
+                self._controller_refresh, did, force_refetch
             ),
-            _reset=lambda did=destination_id: self._controller_reset(did),
-            _cancel_retry=lambda did=destination_id: self._controller_cancel_retry(did),
-            _abort=lambda did=destination_id: self._controller_abort(did),
+            _reset=lambda did=destination_id: on_loop(self._controller_reset, did),
+            _cancel_retry=lambda did=destination_id: on_loop(
+                self._controller_cancel_retry, did
+            ),
+            _abort=lambda did=destination_id: on_loop(self._controller_abort, did),
         )
 
     def _controller_retry(self, destination_id: str, force_refetch: bool = False) -> None:
         self._controller_abort(destination_id)
         self._controller_cancel_retry(destination_id)
-        destination = self._dest_context_by_id.get(destination_id)
+        destination = self._dest_context(destination_id)
         if destination is None:
             return
         self._produce_for_destination(destination, force_refetch=force_refetch)
 
     def _controller_refresh(self, destination_id: str, force_refetch: bool = False) -> None:
-        destination = self._dest_context_by_id.get(destination_id)
+        destination = self._dest_context(destination_id)
         if destination is None:
             return
         self._produce_for_destination(destination, force_refetch=force_refetch)
@@ -543,7 +646,7 @@ class AsyncTap(BaseTap):
         self._controller_abort(destination_id)
         self._controller_cancel_retry(destination_id)
 
-        destination = self._dest_context_by_id.get(destination_id)
+        destination = self._dest_context(destination_id)
         if destination is None:
             return
 
@@ -579,14 +682,16 @@ class AsyncTap(BaseTap):
         key = self._dest_key_by_id.get(destination_id)
         if key is None:
             return
-        task = self._inflight_by_key.get(key)
+        # Drop the task as well as cancelling it: a cancelled task stays
+        # not-done until it next runs, and must not be joined by a new request.
+        task = self._inflight_by_key.pop(key, None)
         if task is not None and not task.done():
             task.cancel()
 
     def _publish_state(self, destination_id: str) -> None:
         if self._state_grip is None:
             return
-        destination = self._dest_context_by_id.get(destination_id)
+        destination = self._dest_context(destination_id)
         if destination is None:
             return
         snapshot = self.get_request_state(destination)
@@ -595,7 +700,7 @@ class AsyncTap(BaseTap):
     def _publish_controller(self, destination_id: str) -> None:
         if self._controller_grip is None:
             return
-        destination = self._dest_context_by_id.get(destination_id)
+        destination = self._dest_context(destination_id)
         if destination is None:
             return
         controller = self._state_by_dest_id[destination_id].controller
@@ -620,7 +725,7 @@ class AsyncTap(BaseTap):
         state = self._state_by_dest_id.setdefault(destination_id, _DestinationState())
         now = time.time()
         previous = state.current_state
-        destination = self._dest_context_by_id.get(destination_id)
+        destination = self._dest_context(destination_id)
 
         if self._has_data_state(previous) and self._keep_stale_data_on_transition:
             retrieved_at = previous.retrieved_at or now
@@ -728,7 +833,7 @@ class AsyncTap(BaseTap):
                 return
             destination_ids = tuple(self._key_dest_ids.get(key, ()))
             for destination_id in destination_ids:
-                destination = self._dest_context_by_id.get(destination_id)
+                destination = self._dest_context(destination_id)
                 if destination is not None:
                     self._produce_for_destination(destination, force_refetch=True)
 
@@ -788,7 +893,7 @@ class AsyncTap(BaseTap):
                 return
             destination_ids = tuple(self._key_dest_ids.get(key, ()))
             for destination_id in destination_ids:
-                destination = self._dest_context_by_id.get(destination_id)
+                destination = self._dest_context(destination_id)
                 if destination is not None:
                     self._produce_for_destination(destination, force_refetch=True)
 
