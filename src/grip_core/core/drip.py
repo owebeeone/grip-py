@@ -7,6 +7,7 @@ import collections
 import inspect
 import logging
 import threading
+import weakref
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Generic, Literal, TypeVar, cast
@@ -180,22 +181,30 @@ class Drip(_WeakReferenceable, Generic[T]):
         if first_callbacks:
             self._invoke_void_callbacks(first_callbacks)
 
+        # Weak: holding the unsubscribe handle must not keep the drip (and the
+        # context its first-subscriber hook references) alive (GRIP-10). A
+        # collected drip has no subscriptions left to remove.
+        drip_ref = weakref.ref(self)
+
         def unsubscribe() -> None:
+            drip = drip_ref()
+            if drip is None:
+                return
             try:
                 running = asyncio.get_running_loop()
             except RuntimeError:
                 running = None
 
             if running is loop or loop.is_closed():
-                removed = self._remove_async_subscriber(subscription)
+                removed = drip._remove_async_subscriber(subscription)
                 if not removed:
                     return
-                self._cancel_subscription_task(self._close_async_subscription(subscription))
-                self._schedule_zero_check_if_needed()
+                drip._cancel_subscription_task(drip._close_async_subscription(subscription))
+                drip._schedule_zero_check_if_needed()
                 return
 
             future = asyncio.run_coroutine_threadsafe(
-                self._unsubscribe_async_subscription(subscription),
+                drip._unsubscribe_async_subscription(subscription),
                 loop,
             )
             future.result()
