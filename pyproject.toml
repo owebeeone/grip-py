@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "grip-core-py"
-version = "0.1.0rc1"
+version = "0.1.0rc2"
 authors = [
     { name = "Gianni Mariani", email = "gianni@mariani.ws" },
 ]
