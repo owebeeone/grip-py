@@ -1,5 +1,6 @@
 """Qt tree presentation of contexts, providers, and value changes."""
 
+from collections.abc import Iterator
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
@@ -14,7 +15,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTreeWidget,
     QTreeWidgetItem,
-    QTreeWidgetItemIterator,
     QVBoxLayout,
     QWidget,
 )
@@ -24,6 +24,21 @@ from grip_core import Grok
 from .snapshot import GraphFrame, GraphModel, GraphRow
 
 __all__ = ["GripGraphView"]
+
+
+def _walk(tree: QTreeWidget) -> Iterator[QTreeWidgetItem]:
+    """Yield every row depth first, parents before children.
+
+    Deliberately not ``QTreeWidgetItemIterator``: PySide never deletes the C++
+    iterators it creates, and each one stays registered on the tree's model with
+    a pointer to the row it stopped on. Rebuilding the tree frees those rows, so
+    leaked iterators pointed at freed memory and crashed Qt (seen on Windows).
+    """
+    stack = [tree.topLevelItem(i) for i in reversed(range(tree.topLevelItemCount()))]
+    while stack:
+        item = stack.pop()
+        yield item
+        stack.extend(item.child(i) for i in reversed(range(item.childCount())))
 
 
 class GripGraphView(QWidget):
@@ -108,12 +123,11 @@ class GripGraphView(QWidget):
 
     def _display(self, frame: GraphFrame) -> None:
         was_empty = self.frame is None
-        expanded = set()
-        iterator = QTreeWidgetItemIterator(self.tree, QTreeWidgetItemIterator.IteratorFlag.HasChildren)
-        while item := iterator.value():
-            if item.isExpanded():
-                expanded.add(item.data(0, Qt.ItemDataRole.UserRole))
-            iterator += 1
+        expanded = {
+            item.data(0, Qt.ItemDataRole.UserRole)
+            for item in _walk(self.tree)
+            if item.childCount() and item.isExpanded()
+        }
         selection = self.tree.currentItem()
         selected_key = selection.data(0, Qt.ItemDataRole.UserRole) if selection is not None else None
         scroll = self.tree.verticalScrollBar().value()
@@ -124,12 +138,10 @@ class GripGraphView(QWidget):
                 item = self._item(row, frame)
                 self.tree.addTopLevelItem(item)
                 item.setExpanded(was_empty or row.key in expanded)
-            iterator = QTreeWidgetItemIterator(self.tree)
-            while item := iterator.value():
+            for item in _walk(self.tree):
                 if item.data(0, Qt.ItemDataRole.UserRole) == selected_key:
                     self.tree.setCurrentItem(item)
                     break
-                iterator += 1
             self.tree.verticalScrollBar().setValue(scroll)
         finally:
             self.tree.setUpdatesEnabled(True)

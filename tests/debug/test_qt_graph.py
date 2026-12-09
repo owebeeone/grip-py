@@ -69,3 +69,52 @@ def test_standalone_view_refreshes_and_exports_current_frame(
     finally:
         viewer.close()
         grok.close()
+
+
+def test_refresh_leaves_no_tree_iterators_and_keeps_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each refresh used to leak two QTreeWidgetItemIterators registered on the tree.
+
+    With a row selected, a leaked iterator kept pointing at a row the next
+    rebuild freed; on Windows Qt crashed inside its iterator code.
+    """
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    import gc
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QTreeWidgetItemIterator
+    from shiboken6 import Shiboken
+    from grip_core.debug.qt import GripGraphView
+
+    def live_iterators() -> int:
+        gc.collect()
+        return sum(isinstance(w, QTreeWidgetItemIterator) for w in Shiboken.getAllValidWrappers())
+
+    app = QApplication.instance() or QApplication([])
+    registry = GripRegistry()
+    meter = registry.add("Meter", 0)
+    grok = Grok(registry)
+    grok.main_home_context.register_tap(create_atom_value_tap(meter, initial=10))
+    grok.query(meter)
+    viewer = GripGraphView(grok, refresh_interval_ms=None)
+    try:
+        viewer.refresh()
+        app.processEvents()
+        top = viewer.tree.topLevelItem(0)
+        assert top is not None and top.childCount() > 0
+        selected_key = top.child(0).data(0, Qt.ItemDataRole.UserRole)
+        viewer.tree.setCurrentItem(top.child(0))
+        top.setExpanded(False)
+        before = live_iterators()
+
+        for _ in range(20):
+            viewer.refresh()
+
+        assert live_iterators() == before
+        current = viewer.tree.currentItem()
+        assert current is not None
+        assert current.data(0, Qt.ItemDataRole.UserRole) == selected_key
+        assert not viewer.tree.topLevelItem(0).isExpanded()
+    finally:
+        viewer.close()
+        grok.close()
