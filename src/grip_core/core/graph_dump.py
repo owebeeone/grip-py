@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from types import FunctionType, MethodType
 from typing import Any
 from weakref import WeakKeyDictionary, ref
 
@@ -371,6 +372,10 @@ class GripGraphDumper:
     def _preview_value(self, value: Any) -> Any:
         if value is None:
             return None
+        if isinstance(value, MethodType):
+            # Formatting a bound method also formats its owner, which can contain the graph.
+            function = value.__func__
+            value = function.__qualname__ if isinstance(function, FunctionType) else type(function).__qualname__
         if isinstance(value, (bool, int, float, str)):
             text = value if isinstance(value, str) else str(value)
             if isinstance(value, str) and len(text) > self._opts.max_value_length:

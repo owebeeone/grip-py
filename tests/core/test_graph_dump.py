@@ -9,6 +9,14 @@ from grip_core.core.grok import Grok
 from grip_core.core.grip import GripRegistry
 
 
+class _CallbackOwner:
+    def invoke(self) -> None:
+        pass
+
+    def __repr__(self) -> str:
+        raise AssertionError("A callback preview should not format its owner")
+
+
 def test_graph_dump_includes_contexts_taps_and_drips() -> None:
     registry = GripRegistry()
     source = registry.add("Source", 0)
@@ -36,6 +44,23 @@ def test_graph_dump_includes_contexts_taps_and_drips() -> None:
 
     taps = dump.nodes.taps
     assert any(t.destinations for t in taps)
+
+
+def test_graph_dump_previews_bound_method_by_name() -> None:
+    registry = GripRegistry()
+    callback = _CallbackOwner().invoke
+    grip = registry.add("Callback", callback)
+    grok = Grok(registry)
+    try:
+        grok.main_home_context.register_tap(create_atom_value_tap(grip, initial=callback))
+        ctx = grok.main_presentation_context.create_child()
+        grok.query(grip, ctx)
+
+        dump = GripGraphDumper(grok).dump()
+
+        assert [drip.value_preview for drip in dump.nodes.drips] == ["_CallbackOwner.invoke"]
+    finally:
+        grok.close()
 
 
 def test_graph_dump_key_registry_is_stable_across_dumps() -> None:
