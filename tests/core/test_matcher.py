@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass
 
+import pytest
+
 from grip_core.core.atom_tap import create_atom_value_tap, create_multi_atom_value_tap
+from grip_core.core.drip import Drip
+from grip_core.core.function_tap import create_function_tap
 from grip_core.core.grok import Grok
 from grip_core.core.grip import Grip, GripRegistry
 from grip_core.core.matcher import TapMatcher
@@ -124,3 +129,55 @@ def test_tap_matcher_supports_factory_bindings() -> None:
     finally:
         matcher.remove_binding("factory")
         grok.close()
+
+
+@pytest.mark.parametrize("on_engine_loop", [False, True])
+@pytest.mark.parametrize("switch_on_last", [False, True])
+def test_matcher_replaces_tap_during_destination_subscription(
+    grok: Grok, on_engine_loop: bool, switch_on_last: bool
+) -> None:
+    """A switch can finish before subscribe_async returns its cleanup handle."""
+    registry = grok.get_registry()
+    selector = registry.add("Selector", "on")
+    first = registry.add("First", 10)
+    second = registry.add("Second", 20)
+    out = registry.add("Out", 0)
+    presentation = grok.main_presentation_context
+    matcher = TapMatcher(grok.main_home_context, presentation)
+    query = with_one_of(selector, "on").build()
+    old = create_function_tap(
+        provides=[out],
+        destination_param_grips=[first, second],
+        compute=lambda _args: {out: 1},
+    )
+    replacement = create_atom_value_tap(out, initial=2)
+    matcher.add_binding(QueryBinding(id="old", query=query, tap=old, base_score=1))
+    if switch_on_last:
+        # Fall back to a parent to catch stale resolved-provider bookkeeping.
+        grok.main_home_context.register_tap(replacement)
+    else:
+        matcher.add_binding(QueryBinding(id="new", query=query, tap=replacement))
+
+    # From a caller thread remove_binding hands off to the engine and waits.
+    # On the loop itself the same switch is reentrant.
+    params = [grok.query(grip, presentation) for grip in (first, second)]
+    trigger = params[-1] if switch_on_last else params[0]
+    trigger.add_on_first_subscriber(lambda: matcher.remove_binding("old"))
+
+    async def query_on_loop() -> Drip[int]:
+        return grok.query(out, presentation)
+
+    if on_engine_loop:
+        query_future = asyncio.run_coroutine_threadsafe(query_on_loop(), grok.get_async_loop())
+        drip = query_future.result(timeout=2)
+    else:
+        drip = grok.query(out, presentation)
+
+    assert drip.get() == 2
+    replacement.set(3)
+    assert drip.get() == 3
+    assert _resolved_tap(presentation, out) is replacement
+    assert old.get_home_context() is None
+    assert not any(param.has_subscribers() for param in params)
+    assert not old._destination_param_unsubscribers
+    assert not old._destination_param_values

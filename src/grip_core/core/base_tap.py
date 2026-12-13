@@ -72,18 +72,22 @@ class BaseTap(ABC):
 
     def on_detach(self) -> None:
         self._clear_home_param_subscriptions()
-        self._clear_destination_param_subscriptions()
         with self._param_lock:
+            self._home_context = None
+            self._engine = None
+            self._producer = None
             self._watched_destination_refs.clear()
-        self._home_context = None
-        self._engine = None
-        self._producer = None
+            all_unsubscribers = tuple(self._destination_param_unsubscribers.values())
+            self._destination_param_unsubscribers.clear()
+            self._destination_param_values.clear()
+        for unsubscribers in all_unsubscribers:
+            for unsubscribe in unsubscribers:
+                unsubscribe()
 
     def on_connect(self, dest_context: GripContext, grip: Grip[Any]) -> None:
         self._watch_destination_context(dest_context)
-        self._bind_destination_param_subscriptions(dest_context)
-        # Default behavior: publish current values for destination.
-        self.produce(dest_context=dest_context)
+        if self._bind_destination_param_subscriptions(dest_context):
+            self.produce(dest_context=dest_context)
 
     def on_disconnect(self, dest_context: GripContext, grip: Grip[Any]) -> None:
         if self._producer is None:
@@ -107,11 +111,11 @@ class BaseTap(ABC):
         watch is what lets such a context be collected and its parameter
         subscriptions, request state and streams be released.
         """
-        engine = self._engine
-        if engine is None:
-            return
         destination_id = dest_context.id
         with self._param_lock:
+            engine = self._engine
+            if engine is None:
+                return
             existing = self._watched_destination_refs.get(destination_id)
             if existing is not None and existing() is dest_context:
                 return
@@ -228,22 +232,30 @@ class BaseTap(ABC):
         for unsubscribe in unsubscribers:
             unsubscribe()
 
-    def _bind_destination_param_subscriptions(self, dest_context: GripContext) -> None:
-        if self._engine is None or not self.destination_param_grips:
-            return
+    def _bind_destination_param_subscriptions(self, dest_context: GripContext) -> bool:
+        """Return false if the destination left while its parameters were binding."""
+        context_id = dest_context.id
         with self._param_lock:
-            if dest_context.id in self._destination_param_unsubscribers:
-                return
-            # Install the value map before subscribing: a param callback can fire while
-            # later params are still being bound, and its value must not be replaced by an
-            # older snapshot afterwards.
-            values = self._destination_param_values.setdefault(dest_context.id, {})
+            engine = self._engine
+            if engine is None:
+                return False
+            if not self.destination_param_grips or context_id in self._destination_param_values:
+                return True
+            # The map identity belongs to this connection only. A detach or
+            # disconnect invalidates it even when the same context reconnects.
+            values: dict[Grip[Any], Any] = {}
+            self._destination_param_values[context_id] = values
+            unsubscribers: list[Callable[[], None]] = []
+            self._destination_param_unsubscribers[context_id] = unsubscribers
 
-        unsubscribers: list[Callable[[], None]] = []
+        # Query and subscription can call back into the resolver or wait for
+        # the engine loop. Never hold the parameter lock across those calls.
         for grip in self.destination_param_grips:
-            drip = self._engine.query(grip, dest_context)
+            drip = engine.query(grip, dest_context)
             snapshot = drip.get()
             with self._param_lock:
+                if self._destination_param_values.get(context_id) is not values:
+                    return False
                 values[grip] = snapshot
 
             async def on_value(
@@ -258,26 +270,22 @@ class BaseTap(ABC):
                 if ctx is None:
                     return
                 with self._param_lock:
-                    dest_values = self._destination_param_values.setdefault(ctx.id, {})
-                    dest_values[current_grip] = value
+                    if self._destination_param_values.get(ctx.id) is not values:
+                        return
+                    values[current_grip] = value
                 self.produce_on_dest_params(ctx, current_grip)
 
             unsubscribe = self._subscribe_async_skip_initial(
                 drip.subscribe_async, on_value, snapshot=snapshot
             )
-            unsubscribers.append(unsubscribe)
-
-        with self._param_lock:
-            self._destination_param_unsubscribers[dest_context.id] = unsubscribers
-
-    def _clear_destination_param_subscriptions(self) -> None:
-        with self._param_lock:
-            all_unsubscribers = tuple(self._destination_param_unsubscribers.values())
-            self._destination_param_unsubscribers.clear()
-            self._destination_param_values.clear()
-        for unsubscribers in all_unsubscribers:
-            for unsubscribe in unsubscribers:
-                unsubscribe()
+            with self._param_lock:
+                if self._destination_param_values.get(context_id) is values:
+                    unsubscribers.append(unsubscribe)
+                    continue
+            # Detach could not see this handle because subscribe was in flight.
+            unsubscribe()
+            return False
+        return True
 
     def _clear_destination_param_subscriptions_for_context_id(self, context_id: str) -> None:
         with self._param_lock:

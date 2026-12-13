@@ -184,8 +184,10 @@ class SimpleResolver:
             self._unlink_to_default(consumer_node, grip)
             return
 
-        producer.add_destination_grip(consumer_node, grip)
+        # on_connect can trigger another resolution. Record our choice first
+        # so returning from the old connection cannot overwrite its replacement.
         consumer_node.set_resolved_provider(grip, provider_node)
+        producer.add_destination_grip(consumer_node, grip)
 
     @staticmethod
     def _unlink_to_default(consumer_node: GripContextNode, grip: Grip[Any]) -> None:
